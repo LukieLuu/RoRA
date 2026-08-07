@@ -22,7 +22,7 @@ if _qwen_root:
     sys.path.insert(0, _qwen_root)
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "Qwen2_5-VL"))
-from Qwen2_5VL_DART import Qwen2_5_VLForConditionalGeneration
+from Qwen2_5VL_RoRA import Qwen2_5_VLForConditionalGeneration
 from lmms_eval import utils
 from lmms_eval.api.instance import Instance
 from lmms_eval.api.model import lmms
@@ -40,17 +40,17 @@ try:
 except ImportError:
     eval_logger.warning("Failed to import qwen_vl_utils; Please install it via `pip install qwen-vl-utils`")
 
-def configure_DART(model, config):
+def configure_RoRA(model, config):
 
     if config['Sparse']:
-        model.config.text_config.DART_config = config
+        model.config.text_config.RoRA_config = config
 
     else:
-        model.config.text_config.DART_config = None
+        model.config.text_config.RoRA_config = None
 
     language_model = getattr(getattr(model, "model", None), "language_model", None)
     if language_model is not None:
-        language_model.config.DART_config = model.config.text_config.DART_config
+        language_model.config.RoRA_config = model.config.text_config.RoRA_config
 
 
 @register_model("qwen2_5_vl")
@@ -82,28 +82,28 @@ class Qwen2_5_VL(lmms):
         image_token_length=0,
         max_num_trunction=0,
         reduction_ratio=0.778,
-        pivot_image_token=4,
-        pivot_text_token=4,
-        pruner_method: str = "dart",
-        d2_prior_path: Optional[str] = None,
-        d2_similarity_threshold: float = 0.8,
-        d2_pivot_ratio: float = 0.7,
-        d2_spatial_weight: float = 0.0,
-        d3_pivot_ratio: float = 0.65,
-        d3_cluster_anchor_count: int = 24,
-        d3_cluster_radius: int = 2,
-        d3_cluster_weight: float = 0.05,
-        d3_cluster_inside_value: float = 0.25,
-        d3_cluster_outside_value: float = 1.0,
-        d3_use_graph_mask: bool = True,
-        d3_tag_count: int = 4,
-        d3_tag_cluster_gate: float = 0.20,
-        d3_tag_tail_weight: float = 0.0,
-        d3_tag_candidate_pool: int = 0,
-        d3_tag_graph_safe: bool = False,
-        d3_obj_prior_path: Optional[str] = None,
-        d3_obj_lambda: float = 0.0025,
-        d3_fig_export_dir: Optional[str] = None,
+        core_image_token=4,
+        core_text_token=4,
+        pruner_method: str = "rora",
+        rora_prior_path: Optional[str] = None,
+        rora_similarity_threshold: float = 0.8,
+        rora_graph_core_ratio: float = 0.7,
+        rora_spatial_weight: float = 0.0,
+        rora_core_ratio: float = 0.65,
+        rora_aar_anchor_count: int = 24,
+        rora_aar_radius: int = 2,
+        rora_aar_weight: float = 0.05,
+        rora_aar_inside_value: float = 0.25,
+        rora_aar_outside_value: float = 1.0,
+        rora_use_graph_mask: bool = True,
+        rora_detail_count: int = 4,
+        rora_detail_aar_gate: float = 0.20,
+        rora_detail_repair_weight: float = 0.0,
+        rora_detail_candidate_pool: int = 0,
+        rora_detail_graph_safe: bool = False,
+        rora_obj_prior_path: Optional[str] = None,
+        rora_object_prior_weight: float = 0.0025,
+        rora_fig_export_dir: Optional[str] = None,
         **kwargs,
     ) -> None:
         super().__init__()
@@ -145,7 +145,7 @@ class Qwen2_5_VL(lmms):
         self.processor = AutoProcessor.from_pretrained(pretrained, max_pixels=max_pixels, min_pixels=min_pixels)
         self._tokenizer = AutoTokenizer.from_pretrained(pretrained)
 
-        DART_config = {
+        RoRA_config = {
             "Sparse": Sparse,
             "pruner_method": pruner_method,
             "K": pruned_layer,
@@ -153,29 +153,29 @@ class Qwen2_5_VL(lmms):
             "image_token_length": image_token_length,
             "max_num_trunction": max_num_trunction,
             "reduction_ratio": reduction_ratio,
-            "pivot_image_token": pivot_image_token,
-            "pivot_text_token": pivot_text_token,
-            "d2_prior_path": d2_prior_path,
-            "d2_similarity_threshold": d2_similarity_threshold,
-            "d2_pivot_ratio": d2_pivot_ratio,
-            "d2_spatial_weight": d2_spatial_weight,
-            "d3_pivot_ratio": d3_pivot_ratio,
-            "d3_cluster_anchor_count": d3_cluster_anchor_count,
-            "d3_cluster_radius": d3_cluster_radius,
-            "d3_cluster_weight": d3_cluster_weight,
-            "d3_cluster_inside_value": d3_cluster_inside_value,
-            "d3_cluster_outside_value": d3_cluster_outside_value,
-            "d3_use_graph_mask": d3_use_graph_mask,
-            "d3_tag_count": d3_tag_count,
-            "d3_tag_cluster_gate": d3_tag_cluster_gate,
-            "d3_tag_tail_weight": d3_tag_tail_weight,
-            "d3_tag_candidate_pool": d3_tag_candidate_pool,
-            "d3_tag_graph_safe": d3_tag_graph_safe,
-            "d3_obj_prior_path": d3_obj_prior_path,
-            "d3_obj_lambda": d3_obj_lambda,
-            "d3_fig_export_dir": d3_fig_export_dir or os.environ.get("RORA_FIG_EXPORT_DIR"),
+            "core_image_token": core_image_token,
+            "core_text_token": core_text_token,
+            "rora_prior_path": rora_prior_path,
+            "rora_similarity_threshold": rora_similarity_threshold,
+            "rora_graph_core_ratio": rora_graph_core_ratio,
+            "rora_spatial_weight": rora_spatial_weight,
+            "rora_core_ratio": rora_core_ratio,
+            "rora_aar_anchor_count": rora_aar_anchor_count,
+            "rora_aar_radius": rora_aar_radius,
+            "rora_aar_weight": rora_aar_weight,
+            "rora_aar_inside_value": rora_aar_inside_value,
+            "rora_aar_outside_value": rora_aar_outside_value,
+            "rora_use_graph_mask": rora_use_graph_mask,
+            "rora_detail_count": rora_detail_count,
+            "rora_detail_aar_gate": rora_detail_aar_gate,
+            "rora_detail_repair_weight": rora_detail_repair_weight,
+            "rora_detail_candidate_pool": rora_detail_candidate_pool,
+            "rora_detail_graph_safe": rora_detail_graph_safe,
+            "rora_obj_prior_path": rora_obj_prior_path,
+            "rora_object_prior_weight": rora_object_prior_weight,
+            "rora_fig_export_dir": rora_fig_export_dir or os.environ.get("RORA_FIG_EXPORT_DIR"),
         }
-        configure_DART(self._model, DART_config) # HACK
+        configure_RoRA(self._model, RoRA_config) # HACK
 
 
 
@@ -385,16 +385,16 @@ class Qwen2_5_VL(lmms):
             pad_token_id = self.tokenizer.pad_token_id
 
     
-            if self.config.text_config.DART_config is not None:
+            if self.config.text_config.RoRA_config is not None:
                 # HACK
                 image_token_start_index = inputs.input_ids.tolist()[0].index(151655)
                 image_token_end_index = inputs.input_ids.tolist()[0].index(151653)
                 image_token_length = image_token_end_index - image_token_start_index
-                self.config.text_config.DART_config['image_token_start_index'] = image_token_start_index
-                self.config.text_config.DART_config['image_token_length'] = image_token_length
-                self.config.text_config.DART_config.pop("_fig_image", None)
-                self.config.text_config.DART_config.pop("_fig_metadata", None)
-                fig_export_dir = self.config.text_config.DART_config.get("d3_fig_export_dir") or os.environ.get("RORA_FIG_EXPORT_DIR")
+                self.config.text_config.RoRA_config['image_token_start_index'] = image_token_start_index
+                self.config.text_config.RoRA_config['image_token_length'] = image_token_length
+                self.config.text_config.RoRA_config.pop("_fig_image", None)
+                self.config.text_config.RoRA_config.pop("_fig_metadata", None)
+                fig_export_dir = self.config.text_config.RoRA_config.get("rora_fig_export_dir") or os.environ.get("RORA_FIG_EXPORT_DIR")
                 if fig_export_dir:
                     fig_image = None
                     if len(visuals) > 0:
@@ -403,8 +403,8 @@ class Qwen2_5_VL(lmms):
                             fig_image = first_visual.copy()
                         elif isinstance(first_visual, (list, tuple)) and first_visual and isinstance(first_visual[0], Image.Image):
                             fig_image = first_visual[0].copy()
-                    self.config.text_config.DART_config["_fig_image"] = fig_image
-                    self.config.text_config.DART_config["_fig_metadata"] = {
+                    self.config.text_config.RoRA_config["_fig_image"] = fig_image
+                    self.config.text_config.RoRA_config["_fig_metadata"] = {
                         "task": task,
                         "split": split,
                         "doc_id": list(doc_id),
@@ -424,9 +424,9 @@ class Qwen2_5_VL(lmms):
                 max_new_tokens=4096,
                 use_cache=self.use_cache,
             )
-            if self.config.text_config.DART_config is not None:
-                self.config.text_config.DART_config.pop("_fig_image", None)
-                self.config.text_config.DART_config.pop("_fig_metadata", None)
+            if self.config.text_config.RoRA_config is not None:
+                self.config.text_config.RoRA_config.pop("_fig_image", None)
+                self.config.text_config.RoRA_config.pop("_fig_metadata", None)
 
             generated_ids_trimmed = [out_ids[len(in_ids) :] for in_ids, out_ids in zip(inputs.input_ids, cont)]
             answers = self.processor.batch_decode(generated_ids_trimmed, skip_special_tokens=True, clean_up_tokenization_spaces=False)

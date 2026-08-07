@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import importlib.util
 import sys
@@ -54,14 +54,14 @@ def _install_modeling_compat_shims(module):
     def _lm_set_output_embeddings(self, new_embeddings):
         self.lm_head = new_embeddings
 
-    original_dart_init = module.DART.__init__
+    original_rora_init = module.RoRA.__init__
 
-    def _dart_init(self, config, *args, **kwargs):
-        if not hasattr(config, "DART_config"):
-            config.DART_config = None
-        original_dart_init(self, config, *args, **kwargs)
-        if not hasattr(self.config, "DART_config"):
-            self.config.DART_config = None
+    def _rora_init(self, config, *args, **kwargs):
+        if not hasattr(config, "RoRA_config"):
+            config.RoRA_config = None
+        original_rora_init(self, config, *args, **kwargs)
+        if not hasattr(self.config, "RoRA_config"):
+            self.config.RoRA_config = None
 
     if getattr(module.Qwen2_5_VLPreTrainedModel, "config_class", None) is None:
         module.Qwen2_5_VLPreTrainedModel.config_class = module.Qwen2_5_VLConfig
@@ -69,10 +69,10 @@ def _install_modeling_compat_shims(module):
         module.Qwen2_5_VisionTransformerPretrainedModel.config_class = module.Qwen2_5_VLVisionConfig
     if getattr(module.Qwen2_5_VLForConditionalGeneration, "config_class", None) is None:
         module.Qwen2_5_VLForConditionalGeneration.config_class = module.Qwen2_5_VLConfig
-    for cls in (module.Qwen2_5_VLTextModel, module.DART):
+    for cls in (module.Qwen2_5_VLTextModel, module.RoRA):
         cls.get_input_embeddings = _text_get_input_embeddings
         cls.set_input_embeddings = _text_set_input_embeddings
-    module.DART.__init__ = _dart_init
+    module.RoRA.__init__ = _rora_init
     module.Qwen2_5_VLForConditionalGeneration.get_output_embeddings = _lm_get_output_embeddings
     module.Qwen2_5_VLForConditionalGeneration.set_output_embeddings = _lm_set_output_embeddings
 

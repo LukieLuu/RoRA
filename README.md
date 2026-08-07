@@ -11,7 +11,7 @@ budget across complementary roles:
 - optional detail-repair tokens for fine-grained evidence.
 
 The current release includes the LLaVA/LLaVA-NeXT implementation, utilities for
-building D2-style attention priors, POPE evaluation helpers, and the Qwen2.5-VL
+building RoRA attention priors, POPE evaluation helpers, and the Qwen2.5-VL
 patch used in our experiments.
 
 ## News
@@ -35,46 +35,46 @@ experiments. This repository does not include model weights or datasets.
 ## Repository Structure
 
 ```text
-d2pruner/                       # RoRA pruning patch and graph utilities
+rora/                       # RoRA pruning patch and graph utilities
 llava/                          # LLaVA-compatible inference modules
 qwen_patch/                     # Qwen2.5-VL RoRA patch
-tools/d2pruner/                 # prior construction tools
+tools/rora/                 # prior construction tools
 scripts/eval_pope_yesno_f1.py   # POPE yes/no accuracy and F1 evaluation
 scripts/generate_pope_llava_next.py
-native_model_vqa_loader_d2.py   # LLaVA VQA generation entry point
+run_llava_rora.py   # LLaVA VQA generation entry point
 ```
 
-## Build a D2 Attention Prior
+## Build a RoRA Attention Prior
 
-RoRA can use a D2-style positional attention prior. The script below builds an
+RoRA can use a positional attention prior. The script below builds an
 average attention prior from a calibration JSONL file.
 
 ```bash
-python tools/d2pruner/build_d2_avg_attention.py \
+python tools/rora/build_rora_attention_prior.py \
   --model-path /path/to/llava-v1.5-7b \
-  --question-file /path/to/calibration.jsonl \
-  --image-folder /path/to/images \
-  --out-dir outputs/d2_prior
+  --image-list /path/to/calibration.jsonl \
+  --image-root /path/to/images \
+  --out-dir outputs/rora_prior
 ```
 
-The resulting prior can be passed to RoRA with `--d2-prior-path`.
+The resulting prior can be passed to RoRA with `--rora-prior-path`.
 
 ## Run LLaVA / LLaVA-1.5
 
 ```bash
-python native_model_vqa_loader_d2.py \
+python run_llava_rora.py \
   --model-path /path/to/llava-v1.5-7b \
   --question-file /path/to/questions.jsonl \
   --image-folder /path/to/images \
   --answers-file outputs/rora_answers.jsonl \
-  --use-d2-pruner \
+  --use-rora-pruner \
   --use-graph-attn \
   --use-rora \
   --fast-v-sys-length 35 \
   --fast-v-image-token-length 576 \
   --fast-v-keep-k 192 \
   --fast-v-agg-layer 2 \
-  --d2-prior-path outputs/d2_prior/avg_attn/layer_1.pt \
+  --rora-prior-path outputs/rora_prior/avg_attn/layer_1.pt \
   --rora-core-ratio 0.7 \
   --rora-aar-anchor-count 20 \
   --rora-aar-radius 2 \
@@ -114,9 +114,9 @@ evaluation environment. In this path, RoRA is selected with `pruner_method=rora`
 
 ## Acknowledgements
 
-This codebase builds on the LLaVA and HoloV ecosystems and follows the public
-release style of recent training-free MLLM token-pruning projects such as
-D2Pruner. We thank the authors of these projects for their open-source efforts.
+This codebase builds on the LLaVA ecosystem and follows the public
+release style of recent training-free MLLM token-pruning projects. We thank
+the authors of these projects for their open-source efforts.
 
 ## License
 

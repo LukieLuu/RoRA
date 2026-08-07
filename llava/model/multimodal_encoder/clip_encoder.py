@@ -12,7 +12,7 @@ class CLIPVisionTower(nn.Module):
         self.vision_tower_name = vision_tower
         self.select_layer = args.mm_vision_select_layer
         self.select_feature = getattr(args, "mm_vision_select_feature", "patch")
-        self.holov_mode = getattr(args, "holov_mode", "original")
+        self.rora_visual_mode = getattr(args, "rora_visual_mode", "original")
 
         if not delay_load:
             self.load_model()
@@ -62,7 +62,7 @@ class CLIPVisionTower(nn.Module):
 
     @torch.no_grad()
     def forward(self, images):
-        no_clip_attn = str(getattr(self, "holov_mode", "original") or "original").lower() == "d2_avg_attention"
+        no_clip_attn = str(getattr(self, "rora_visual_mode", "original") or "original").lower() == "rora_prior_attention"
         if type(images) is list:
             image_features, image_attentions = [], []
             for image in images:

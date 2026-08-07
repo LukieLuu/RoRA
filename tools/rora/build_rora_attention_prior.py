@@ -17,21 +17,88 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from tools.prf.build_prf_calibration import (  # noqa: E402
-    GENERIC_PROMPT,
-    _entropy,
-    _load_model_bundle,
-    _normalize,
-    _save_heatmap_png,
-    load_manifest,
-)
+GENERIC_PROMPT = "Describe the image in detail."
 
 
-def _load_d2_model_bundle(model_path: str, device: str, load_4bit: bool = False):
+def _entropy(values: torch.Tensor) -> float:
+    probs = values.float().flatten()
+    probs = probs / probs.sum().clamp_min(1e-12)
+    return float(-(probs * probs.clamp_min(1e-12).log()).sum().item())
+
+
+def _normalize(values: torch.Tensor, eps: float = 1e-7) -> torch.Tensor:
+    tensor = values.float()
+    total = tensor.sum().clamp_min(float(eps))
+    return tensor / total
+
+
+def _save_heatmap_png(path: Path, values: torch.Tensor, title: str) -> None:
+    import matplotlib.pyplot as plt
+
+    array = values.detach().float().cpu().numpy()
+    side = int(round(math.sqrt(int(array.size))))
+    if side * side == int(array.size):
+        array = array.reshape(side, side)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    plt.figure(figsize=(4, 4))
+    plt.imshow(array, cmap="viridis")
+    plt.title(title)
+    plt.axis("off")
+    plt.tight_layout(pad=0.1)
+    plt.savefig(path, dpi=200)
+    plt.close()
+
+
+def load_manifest(path: Path, image_root: Path | None, limit: int, seed: int) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    suffix = path.suffix.lower()
+    if suffix == ".json":
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(payload, dict):
+            payload = payload.get("samples") or payload.get("data") or payload.get("images") or []
+        rows = list(payload)
+    else:
+        with path.open("r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                rows.append(json.loads(line) if line.startswith("{") else {"image_path": line})
+
+    random.Random(int(seed)).shuffle(rows)
+    if int(limit) > 0:
+        rows = rows[: int(limit)]
+    normalized: list[dict[str, Any]] = []
+    for idx, row in enumerate(rows):
+        item = dict(row)
+        image_path = item.get("image_path") or item.get("image") or item.get("path")
+        if not image_path:
+            raise ValueError(f"manifest row {idx} does not contain an image path")
+        image_path = Path(str(image_path))
+        if image_root is not None and not image_path.is_absolute():
+            image_path = image_root / image_path
+        item["sample_id"] = item.get("sample_id", idx)
+        item["image_path"] = str(image_path)
+        normalized.append(item)
+    return normalized
+
+
+def _load_rora_model_bundle(model_path: str, device: str, load_4bit: bool = False):
+    from llava.mm_utils import get_model_name_from_path
+    from llava.model.builder import load_pretrained_model
+
     effective_device = str(device)
     if effective_device == "cuda" and torch.cuda.is_available():
         effective_device = "cuda:0"
-    return _load_model_bundle(model_path, effective_device, load_4bit=load_4bit)
+    model_name = get_model_name_from_path(model_path)
+    tokenizer, model, image_processor, _context_len = load_pretrained_model(
+        model_path,
+        None,
+        model_name,
+        load_4bit=load_4bit,
+        device=effective_device,
+    )
+    return tokenizer, model, image_processor
 
 
 def json_dump(path: Path, payload: Any) -> None:
@@ -45,8 +112,8 @@ def jsonl_append(path: Path, payload: Any) -> None:
         f.write(json.dumps(payload, ensure_ascii=True) + "\n")
 
 
-def _coerce_official_attention(attn: torch.Tensor) -> torch.Tensor:
-    """Return an attention tensor with the same rank contract as D2 patch.py."""
+def _coerce_rora_attention(attn: torch.Tensor) -> torch.Tensor:
+    """Return an attention tensor with the same rank contract as RoRA attention-prior contract."""
     tensor = attn.detach().float().cpu()
     if tensor.ndim == 3:
         tensor = tensor.unsqueeze(0)
@@ -55,7 +122,7 @@ def _coerce_official_attention(attn: torch.Tensor) -> torch.Tensor:
     if int(tensor.shape[0]) != 1:
         tensor = tensor.mean(dim=0, keepdim=True)
     # Some modern transformer attention paths can emit NaN/Inf for masked
-    # positions. D2's prior is an average over valid attention mass, so masked
+    # positions. RoRA's prior is an average over valid attention mass, so masked
     # invalid values must not contaminate the whole prior tensor.
     tensor = torch.nan_to_num(tensor, nan=0.0, posinf=0.0, neginf=0.0)
     return tensor.contiguous()
@@ -66,7 +133,7 @@ def official_bias_tensor_from_attentions(attentions: Iterable[torch.Tensor]) -> 
     count = 0
     shape: tuple[int, ...] | None = None
     for item in attentions:
-        tensor = _coerce_official_attention(item)
+        tensor = _coerce_rora_attention(item)
         current_shape = tuple(int(x) for x in tensor.shape)
         if shape is None:
             shape = current_shape
@@ -86,7 +153,7 @@ def visual_bias_vector_from_official_tensor(
     visual_start: int,
     visual_len: int,
 ) -> torch.Tensor:
-    tensor = _coerce_official_attention(official_tensor)
+    tensor = _coerce_rora_attention(official_tensor)
     visual_start = int(visual_start)
     visual_len = int(visual_len)
     visual_end = visual_start + visual_len
@@ -127,11 +194,11 @@ def _load_image_tensor(
     return image_tensor.to(device=device, dtype=dtype)
 
 
-def apply_d2_attention_capture_patch(model: Any) -> int:
-    """Patch LlamaAttention to expose finite D2-style attention weights.
+def apply_rora_attention_capture_patch(model: Any) -> int:
+    """Patch LlamaAttention to expose finite RoRA attention-prior weights.
 
     Transformers 4.57 can return all-NaN `outputs.attentions` for this LLaVA
-    path. D2Pruner's official patch computes q/k attention manually in fp32
+    path. The RoRA prior builder computes q/k attention manually in fp32
     inside the attention module, then stores/returns those weights. This helper
     keeps the model behavior equivalent while making the returned attentions
     usable for average-prior construction.
@@ -167,7 +234,7 @@ def apply_d2_attention_capture_patch(model: Any) -> int:
         hidden_states = hidden_states[:, :, None, :, :].expand(batch, num_key_value_heads, n_rep, slen, head_dim)
         return hidden_states.reshape(batch, num_key_value_heads * n_rep, slen, head_dim)
 
-    class D2CaptureLlamaAttention(llama.LlamaAttention):  # type: ignore[misc]
+    class RoRACaptureLlamaAttention(llama.LlamaAttention):  # type: ignore[misc]
         def forward(
             self,
             hidden_states: torch.Tensor,
@@ -178,7 +245,7 @@ def apply_d2_attention_capture_patch(model: Any) -> int:
             use_cache: bool = False,
             **kwargs: Any,
         ) -> tuple[torch.Tensor, torch.Tensor | None, Any]:
-            self._d2_capture_calls = int(getattr(self, "_d2_capture_calls", 0)) + 1
+            self._rora_prior_capture_calls = int(getattr(self, "_rora_prior_capture_calls", 0)) + 1
             if position_ids is None:
                 position_ids = torch.arange(
                     hidden_states.shape[1],
@@ -252,7 +319,7 @@ def apply_d2_attention_capture_patch(model: Any) -> int:
             attn_weights = nn.functional.softmax(attn_weights, dim=-1, dtype=torch.float32).to(query_states.dtype)
             attn_weights = torch.nan_to_num(attn_weights, nan=0.0, posinf=0.0, neginf=0.0)
             attn_weights = nn.functional.dropout(attn_weights, p=self.attention_dropout, training=self.training)
-            self.d2_last_debug = {
+            self.rora_prior_last_debug = {
                 "hidden_finite_ratio": hidden_finite_ratio,
                 "hidden_abs_max": hidden_abs_max,
                 "q_finite_ratio": q_finite_ratio,
@@ -263,7 +330,7 @@ def apply_d2_attention_capture_patch(model: Any) -> int:
                 "attn_sum": float(attn_weights.float().sum().item()),
                 "attn_max": float(attn_weights.float().max().item()),
             }
-            self.d2_last_attention = attn_weights.detach()
+            self.rora_prior_last_attention = attn_weights.detach()
             attn_output = torch.matmul(attn_weights, value_states)
             if attn_output.size() != (bsz, self.num_heads, q_len, self.head_dim):
                 raise ValueError(
@@ -282,25 +349,25 @@ def apply_d2_attention_capture_patch(model: Any) -> int:
 
     patched = 0
     for module in model.modules():
-        if isinstance(module, llama.LlamaAttention) and not isinstance(module, D2CaptureLlamaAttention):
-            module.__class__ = D2CaptureLlamaAttention
-            module.forward = types.MethodType(D2CaptureLlamaAttention.forward, module)
-            module._d2_capture_patched = True
-            module._d2_capture_calls = 0
-            module.d2_last_attention = None
-            module.d2_last_debug = {}
+        if isinstance(module, llama.LlamaAttention) and not isinstance(module, RoRACaptureLlamaAttention):
+            module.__class__ = RoRACaptureLlamaAttention
+            module.forward = types.MethodType(RoRACaptureLlamaAttention.forward, module)
+            module._rora_prior_capture_patched = True
+            module._rora_prior_capture_calls = 0
+            module.rora_prior_last_attention = None
+            module.rora_prior_last_debug = {}
             patched += 1
     return patched
 
 
-def _d2_attention_modules_by_layer(model: Any) -> dict[int, Any]:
+def _rora_attention_modules_by_layer(model: Any) -> dict[int, Any]:
     modules: dict[int, Any] = {}
     ordered_idx = 0
     for module in model.modules():
         if (
-            bool(getattr(module, "_d2_capture_patched", False))
-            or hasattr(module, "d2_last_attention")
-            or module.__class__.__name__ == "D2CaptureLlamaAttention"
+            bool(getattr(module, "_rora_prior_capture_patched", False))
+            or hasattr(module, "rora_prior_last_attention")
+            or module.__class__.__name__ == "RoRACaptureLlamaAttention"
         ):
             layer_idx = getattr(module, "layer_idx", None)
             if layer_idx is None:
@@ -310,7 +377,7 @@ def _d2_attention_modules_by_layer(model: Any) -> dict[int, Any]:
     return modules
 
 
-def _d2_prompt_to_input_ids(tokenizer: Any, prompt: str, prompt_style: str) -> torch.Tensor:
+def _rora_prompt_to_input_ids(tokenizer: Any, prompt: str, prompt_style: str) -> torch.Tensor:
     from llava.constants import DEFAULT_IMAGE_TOKEN, IMAGE_TOKEN_INDEX
     from llava.conversation import conv_templates
     from llava.mm_utils import tokenizer_image_token
@@ -320,7 +387,7 @@ def _d2_prompt_to_input_ids(tokenizer: Any, prompt: str, prompt_style: str) -> t
         full_prompt = DEFAULT_IMAGE_TOKEN + "\n" + str(prompt)
     elif style == "llava_v1":
         conv = conv_templates["llava_v1"].copy()
-        # Match llava.eval.model_vqa_loader and native_model_vqa_loader_d2:
+        # Match llava.eval.model_vqa_loader and run_llava_rora:
         # the image marker is the first user token after "USER:", so visual
         # tokens start at fast_v_sys_length=35 for LLaVA-1.5/Vicuna v1.
         inp = DEFAULT_IMAGE_TOKEN + "\n" + str(prompt)
@@ -383,7 +450,7 @@ def collect_prompt_layer_attentions(
                     ),
                 }
             )
-    input_ids = _d2_prompt_to_input_ids(tokenizer, prompt, prompt_style).unsqueeze(0).to(device)
+    input_ids = _rora_prompt_to_input_ids(tokenizer, prompt, prompt_style).unsqueeze(0).to(device)
     where = torch.nonzero(input_ids[0] == IMAGE_TOKEN_INDEX, as_tuple=False).flatten()
     if int(where.numel()) == 0:
         raise RuntimeError("IMAGE_TOKEN_INDEX not found in prompt")
@@ -462,17 +529,17 @@ def collect_prompt_layer_attentions(
     attentions = outputs.attentions
     if attentions is None:
         raise RuntimeError("model did not return attentions")
-    d2_modules = _d2_attention_modules_by_layer(model)
-    d2_ready_count = sum(1 for module in d2_modules.values() if getattr(module, "d2_last_attention", None) is not None)
-    d2_call_count = sum(int(getattr(module, "_d2_capture_calls", 0)) for module in d2_modules.values())
+    rora_modules = _rora_attention_modules_by_layer(model)
+    rora_ready_count = sum(1 for module in rora_modules.values() if getattr(module, "rora_prior_last_attention", None) is not None)
+    rora_call_count = sum(int(getattr(module, "_rora_prior_capture_calls", 0)) for module in rora_modules.values())
     layer_tensors: dict[int, torch.Tensor] = {}
     layer_stats: dict[str, Any] = {}
     for requested in layer_indices:
         layer = int(requested)
         actual = len(attentions) + layer if layer < 0 else layer
         actual = max(0, min(actual, len(attentions) - 1))
-        captured = getattr(d2_modules.get(actual), "d2_last_attention", None)
-        source = "d2_last_attention" if captured is not None else "outputs.attentions"
+        captured = getattr(rora_modules.get(actual), "rora_prior_last_attention", None)
+        source = "rora_prior_last_attention" if captured is not None else "outputs.attentions"
         raw_source = captured if captured is not None else attentions[actual]
         raw = raw_source.detach().float().cpu()
         raw_tensor = raw.unsqueeze(0) if raw.ndim == 3 else raw
@@ -481,7 +548,7 @@ def collect_prompt_layer_attentions(
         layer_stats[str(requested)] = {
             "actual_layer": int(actual),
             "attention_source": source,
-            "capture_debug": dict(getattr(d2_modules.get(actual), "d2_last_debug", {}) or {}),
+            "capture_debug": dict(getattr(rora_modules.get(actual), "rora_prior_last_debug", {}) or {}),
             "raw_shape": [int(x) for x in raw_tensor.shape],
             "raw_finite_ratio": float(torch.isfinite(raw_tensor).float().mean().item()),
             "raw_nan_count": int(torch.isnan(raw_tensor).sum().item()),
@@ -495,7 +562,7 @@ def collect_prompt_layer_attentions(
             if int(visual.numel())
             else 0.0,
         }
-        layer_tensors[int(requested)] = _coerce_official_attention(raw)
+        layer_tensors[int(requested)] = _coerce_rora_attention(raw)
     meta = {
         "image_path": image_path,
         "prompt_style": str(prompt_style),
@@ -507,9 +574,9 @@ def collect_prompt_layer_attentions(
         "num_heads": int(next(iter(layer_tensors.values())).shape[1]) if layer_tensors else 0,
         "seq_len": int(next(iter(layer_tensors.values())).shape[-1]) if layer_tensors else 0,
         "image_debug": image_debug,
-        "d2_module_count": int(len(d2_modules)),
-        "d2_ready_count": int(d2_ready_count),
-        "d2_call_count": int(d2_call_count),
+        "rora_module_count": int(len(rora_modules)),
+        "rora_ready_count": int(rora_ready_count),
+        "rora_call_count": int(rora_call_count),
         "layer_stats": layer_stats,
     }
     if meta["visual_end"] > meta["seq_len"]:
@@ -532,7 +599,7 @@ def _update_running_average(
     layer_tensors: dict[int, torch.Tensor],
 ) -> None:
     for layer, tensor in layer_tensors.items():
-        tensor = _coerce_official_attention(tensor).float()
+        tensor = _coerce_rora_attention(tensor).float()
         if layer not in sums:
             sums[layer] = torch.zeros_like(tensor)
             counts[layer] = 0
@@ -544,11 +611,11 @@ def _update_running_average(
         counts[layer] += 1
 
 
-def build_d2_avg_attention(args: argparse.Namespace) -> Path:
+def build_rora_attention_prior(args: argparse.Namespace) -> Path:
     out_dir = Path(args.out_dir)
     if str(out_dir).endswith("AUTO"):
-        stamp = datetime.now().strftime("d2_avg_attn_%Y%m%d_%H%M%S")
-        out_dir = Path("outputs") / "d2pruner_avg_attention" / "llava-v1.5-7b" / stamp
+        stamp = datetime.now().strftime("rora_avg_attn_%Y%m%d_%H%M%S")
+        out_dir = Path("outputs") / "rora_avg_attention" / "llava-v1.5-7b" / stamp
     for sub in ["avg_attn", "tensors", "arrays", "heatmaps", "logs", "manifests"]:
         (out_dir / sub).mkdir(parents=True, exist_ok=True)
     json_dump(out_dir / "config.yaml", vars(args))
@@ -568,18 +635,18 @@ def build_d2_avg_attention(args: argparse.Namespace) -> Path:
     bundle = None
     patched_attention_modules = 0
     if not bool(args.synthetic_smoke):
-        bundle = _load_d2_model_bundle(args.model_path, args.device, load_4bit=bool(args.load_4bit))
+        bundle = _load_rora_model_bundle(args.model_path, args.device, load_4bit=bool(args.load_4bit))
         _tokenizer, model, _image_processor = bundle
-        model.config.holov_enable = False
-        model.config.holov_mode = "d2_avg_attention"
-        model.config.holov_keep_tokens = None
-        model.config.holov_keep_rate = 1.0
+        model.config.rora_visual_enable = False
+        model.config.rora_visual_mode = "rora_prior_attention"
+        model.config.rora_visual_keep_tokens = None
+        model.config.rora_visual_keep_rate = 1.0
         image_dtype = torch.float16
         if str(args.vision_dtype).lower() == "float32":
             model.get_vision_tower().to(dtype=torch.float32)
             model.get_model().mm_projector.to(dtype=torch.float32)
             image_dtype = torch.float32
-        patched_attention_modules = apply_d2_attention_capture_patch(model)
+        patched_attention_modules = apply_rora_attention_capture_patch(model)
     else:
         image_dtype = torch.float16
 
@@ -632,12 +699,12 @@ def build_d2_avg_attention(args: argparse.Namespace) -> Path:
             jsonl_append(out_dir / "logs" / "failed_samples.jsonl", {"sample": row, "error": repr(exc)})
         if (i + 1) % max(1, int(args.log_every)) == 0:
             print(
-                f"[D2-AvgAttn] processed={i+1}/{len(rows)} failed={failed} elapsed={time.perf_counter() - started:.1f}s",
+                f"[RoRA-Prior] processed={i+1}/{len(rows)} failed={failed} elapsed={time.perf_counter() - started:.1f}s",
                 flush=True,
             )
 
     if not sums:
-        raise RuntimeError("no D2 average-attention samples were processed")
+        raise RuntimeError("no RoRA attention-prior samples were processed")
 
     summaries: dict[str, Any] = {}
     visual_starts = sorted({int(m["visual_start"]) for m in metas})
@@ -680,7 +747,7 @@ def build_d2_avg_attention(args: argparse.Namespace) -> Path:
         "source": "synthetic_smoke" if bool(args.synthetic_smoke) else "llava_language_self_attention",
         "prompt": str(args.prompt),
         "prompt_style": str(args.prompt_style),
-        "attention_capture": "d2_manual_qk_softmax",
+        "attention_capture": "rora_manual_qk_softmax",
         "patched_attention_modules": int(patched_attention_modules),
         "layers": layers,
         "visual_start": visual_start,
@@ -690,12 +757,12 @@ def build_d2_avg_attention(args: argparse.Namespace) -> Path:
     }
     json_dump(out_dir / "calibration_summary.json", summary)
     json_dump(out_dir / "logs" / "calibration_summary.json", summary)
-    print(f"[D2-AvgAttn] wrote {out_dir}", flush=True)
+    print(f"[RoRA-Prior] wrote {out_dir}", flush=True)
     return out_dir
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Build D2Pruner average attention prior from calibration images.")
+    parser = argparse.ArgumentParser(description="Build the RoRA attention prior from calibration images.")
     parser.add_argument("--model-path", required=True)
     parser.add_argument("--image-list", required=True)
     parser.add_argument("--image-root", default=None)
@@ -719,7 +786,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> None:
     args = build_parser().parse_args()
     random.seed(int(args.seed))
-    build_d2_avg_attention(args)
+    build_rora_attention_prior(args)
 
 
 if __name__ == "__main__":

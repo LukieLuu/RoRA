@@ -62,7 +62,7 @@ def collate_fn(batch):
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--llava-next-root", default=".")
-    parser.add_argument("--d2-root", default=".")
+    parser.add_argument("--rora-root", default=".")
     parser.add_argument("--model-path", required=True)
     parser.add_argument("--question-file", required=True)
     parser.add_argument("--image-folder", required=True)
@@ -70,20 +70,20 @@ def main() -> None:
     parser.add_argument("--conv-mode", default="vicuna_v1")
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--max-new-tokens", type=int, default=1)
-    parser.add_argument("--method", choices=["upper", "d2", "oar"], default="upper")
+    parser.add_argument("--method", choices=["upper", "graph", "rora"], default="upper")
     parser.add_argument("--keep-k", type=int, default=0)
     parser.add_argument("--image-token-length", type=int, default=2928)
     parser.add_argument("--sys-length", type=int, default=35)
-    parser.add_argument("--d2-prior-path", default=None)
+    parser.add_argument("--rora-prior-path", default=None)
     parser.add_argument("--similarity-threshold", type=float, default=0.8)
-    parser.add_argument("--pivot-ratio", type=float, default=0.7)
+    parser.add_argument("--core-ratio", type=float, default=0.7)
     parser.add_argument("--spatial-weight", type=float, default=0.0)
     args = parser.parse_args()
 
-    sys.path.insert(0, args.d2_root)
+    sys.path.insert(0, args.rora_root)
     sys.path.insert(0, args.llava_next_root)
 
-    import d2pruner
+    import rora
     from llava.constants import DEFAULT_IMAGE_TOKEN, DEFAULT_IM_END_TOKEN, DEFAULT_IM_START_TOKEN, IMAGE_TOKEN_INDEX
     from llava.conversation import conv_templates
     from llava.mm_utils import get_model_name_from_path, process_images, tokenizer_image_token
@@ -98,27 +98,26 @@ def main() -> None:
         model_name,
         attn_implementation="eager",
     )
-    if args.method in {"d2", "oar"}:
-        if not args.d2_prior_path:
-            raise ValueError(f"--d2-prior-path is required for {args.method}")
-        model = d2pruner.apply_patch(
+    if args.method in {"graph", "rora"}:
+        if not args.rora_prior_path:
+            raise ValueError(f"--rora-prior-path is required for {args.method}")
+        model = rora.apply_patch(
             model,
             use_fast_v=True,
             use_graph_attn=True,
             use_relative_attn=False,
-            use_dart=False,
             fast_v_sys_length=args.sys_length,
             fast_v_image_token_length=args.image_token_length,
             fast_v_keep_k=args.keep_k,
             fast_v_attention_ratio=float(args.keep_k) / float(args.image_token_length),
             fast_v_agg_layer=2,
             similarity_threshold=args.similarity_threshold,
-            pivot_ratio=args.pivot_ratio,
+            core_ratio=args.core_ratio,
             spatial_weight=args.spatial_weight,
-            d2_prior_path=args.d2_prior_path,
-            use_d3=args.method == "oar",
-            d3_pivot_ratio=0.65,
-            d3_use_graph_mask=True,
+            rora_prior_path=args.rora_prior_path,
+            use_rora=args.method == "rora",
+            rora_core_ratio=0.65,
+            rora_use_graph_mask=True,
         )
 
     questions = [json.loads(line) for line in open(args.question_file, encoding="utf-8")]

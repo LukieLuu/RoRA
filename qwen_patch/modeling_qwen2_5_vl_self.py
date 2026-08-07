@@ -978,7 +978,7 @@ class Qwen2_5_VLModel(Qwen2_5_VLPreTrainedModel):
         super().__init__(config)
         self.visual = Qwen2_5_VisionTransformerPretrainedModel._from_config(config.vision_config)
         # self.language_model = Qwen2_5_VLTextModel._from_config(config.text_config)
-        self.language_model = DART._from_config(config.text_config)
+        self.language_model = RoRA._from_config(config.text_config)
         self.rope_deltas = None  # cache rope_deltas here
 
         # Initialize weights and apply final processing
@@ -1258,8 +1258,8 @@ class Qwen2_5_VLModel(Qwen2_5_VLPreTrainedModel):
         Optional[torch.LongTensor],
         Optional[torch.LongTensor],
     ]:
-        dart_config = getattr(getattr(self.language_model, "config", None), "DART_config", None)
-        reduction_ratio = float(dart_config.get("reduction_ratio", 0.75)) if dart_config else 0.75
+        rora_config = getattr(getattr(self.language_model, "config", None), "RoRA_config", None)
+        reduction_ratio = float(rora_config.get("reduction_ratio", 0.75)) if rora_config else 0.75
         target_vision_tokens = max(1, int(round(image_embeds.shape[0] * (1.0 - reduction_ratio))))
         selected_indices = self._divprune_select(image_features, target_vision_tokens)
 
@@ -1370,11 +1370,11 @@ class Qwen2_5_VLModel(Qwen2_5_VLPreTrainedModel):
         if inputs_embeds is None:
             inputs_embeds = self.get_input_embeddings()(input_ids)
 
-        dart_config = getattr(getattr(self.language_model, "config", None), "DART_config", None)
-        pruner_method = str(dart_config.get("pruner_method", "dart")).lower() if dart_config else "dart"
+        rora_config = getattr(getattr(self.language_model, "config", None), "RoRA_config", None)
+        pruner_method = str(rora_config.get("pruner_method", "rora")).lower() if rora_config else "rora"
         use_divprune = (
-            dart_config is not None
-            and bool(dart_config.get("Sparse", True))
+            rora_config is not None
+            and bool(rora_config.get("Sparse", True))
             and pruner_method == "divprune"
             and input_ids is not None
             and input_ids.shape[0] == 1
@@ -1453,13 +1453,13 @@ class Qwen2_5_VLModel(Qwen2_5_VLPreTrainedModel):
                 image_embeds=divprune_image_embeds,
                 image_features=divprune_image_features,
             )
-            dart_config["_skip_layer_prune"] = True
-            dart_config["image_token_start_index"] = 0
-            dart_config["image_token_length"] = 0
+            rora_config["_skip_layer_prune"] = True
+            rora_config["image_token_start_index"] = 0
+            rora_config["image_token_length"] = 0
 
         if (
-            dart_config is not None
-            and not bool(dart_config.get("_skip_layer_prune", False))
+            rora_config is not None
+            and not bool(rora_config.get("_skip_layer_prune", False))
             and input_ids is not None
             and input_ids.shape[0] == 1
         ):
@@ -1472,8 +1472,8 @@ class Qwen2_5_VLModel(Qwen2_5_VLPreTrainedModel):
                 if following_ends.numel() > 0:
                     image_end = int(following_ends[0].item())
                     if image_end > image_start:
-                        dart_config["image_token_start_index"] = image_start
-                        dart_config["image_token_length"] = image_end - image_start
+                        rora_config["image_token_start_index"] = image_start
+                        rora_config["image_token_length"] = image_end - image_start
 
         outputs = self.language_model(
             input_ids=None,
@@ -1500,7 +1500,7 @@ class Qwen2_5_VLModel(Qwen2_5_VLPreTrainedModel):
 
 
 
-class DART(Qwen2_5_VLTextModel):
+class RoRA(Qwen2_5_VLTextModel):
 
     def __init__(self, config: Qwen2_5_VLTextConfig):
         self.last_attention = None
@@ -1607,22 +1607,22 @@ class DART(Qwen2_5_VLTextModel):
 
         assert batch_size == 1, "batch_size > 1 requires changes to some implementation"
 
-        DART_config = self.config.DART_config
-        if DART_config and bool(DART_config.get("_skip_layer_prune", False)):
-            DART_config = None
-        if DART_config and int(DART_config.get("image_token_length", 0)) <= 0:
-            DART_config = None
-        if DART_config:
-            K = DART_config['K']  # pruned layer
-            image_token_start_index = DART_config['image_token_start_index']
-            image_token_length = DART_config['image_token_length']
+        RoRA_config = self.config.RoRA_config
+        if RoRA_config and bool(RoRA_config.get("_skip_layer_prune", False)):
+            RoRA_config = None
+        if RoRA_config and int(RoRA_config.get("image_token_length", 0)) <= 0:
+            RoRA_config = None
+        if RoRA_config:
+            K = RoRA_config['K']  # pruned layer
+            image_token_start_index = RoRA_config['image_token_start_index']
+            image_token_length = RoRA_config['image_token_length']
 
         for decoder_layer in self.layers:
             if output_hidden_states:
                 all_hidden_states += (hidden_states,)
   
             if (
-                DART_config 
+                RoRA_config
                 and decoder_layer.self_attn.layer_idx == K 
                 and seq_length > 1
             ):
@@ -1634,10 +1634,10 @@ class DART(Qwen2_5_VLTextModel):
                 k_states = layer_outputs[-2]
 
                 # keep index
-                if DART_config.get("pruner_method", "dart") in ("d2", "d3", "rora", "fastv"):
-                    DART_config["_last_key_states"] = k_states
+                if RoRA_config.get("pruner_method", "rora") in ("graph", "rora", "rora", "fastv"):
+                    RoRA_config["_last_key_states"] = k_states
                     retained_image_tokens_index = self.get_retained_image_token(self.config, last_layer_state, query_states).to(device)
-                    DART_config.pop("_last_key_states", None)
+                    RoRA_config.pop("_last_key_states", None)
                 else:
                     retained_image_tokens_index = self.get_retained_image_token(self.config, last_layer_state, k_states).to(device)
 
@@ -1715,11 +1715,11 @@ class DART(Qwen2_5_VLTextModel):
             attentions=all_self_attns,
         )
 
-    def _d2_load_prior(self, path: Optional[str], n: int, device: torch.device) -> Optional[torch.Tensor]:
+    def _rora_load_attention_prior(self, path: Optional[str], n: int, device: torch.device) -> Optional[torch.Tensor]:
         if not path:
             return None
         if not os.path.exists(path):
-            raise FileNotFoundError(f"D2 prior not found: {path}")
+            raise FileNotFoundError(f"RoRA attention prior not found: {path}")
         try:
             prior = torch.load(path, map_location="cpu", weights_only=True)
         except TypeError:
@@ -1727,10 +1727,10 @@ class DART(Qwen2_5_VLTextModel):
         if isinstance(prior, dict):
             tensors = [v for v in prior.values() if torch.is_tensor(v)]
             if not tensors:
-                raise ValueError(f"No tensor found in D2 prior: {path}")
+                raise ValueError(f"No tensor found in RoRA attention prior: {path}")
             prior = tensors[0]
         if not torch.is_tensor(prior):
-            raise TypeError(f"Unsupported D2 prior type: {type(prior)}")
+            raise TypeError(f"Unsupported RoRA attention prior type: {type(prior)}")
         prior = prior.float()
         if prior.ndim >= 4:
             prior = prior.mean(dim=1)[0, -1]
@@ -1744,11 +1744,11 @@ class DART(Qwen2_5_VLTextModel):
             ).view(-1)
         return prior.to(device=device).clamp_min(1e-7)
 
-    def _d3_load_vector(self, path: Optional[str], n: int, device: torch.device) -> Optional[torch.Tensor]:
+    def _rora_load_vector(self, path: Optional[str], n: int, device: torch.device) -> Optional[torch.Tensor]:
         if not path:
             return None
         if not os.path.exists(path):
-            raise FileNotFoundError(f"D3 vector not found: {path}")
+            raise FileNotFoundError(f"RoRA vector not found: {path}")
         try:
             vector = torch.load(path, map_location="cpu", weights_only=True)
         except TypeError:
@@ -1756,10 +1756,10 @@ class DART(Qwen2_5_VLTextModel):
         if isinstance(vector, dict):
             tensors = [v for v in vector.values() if torch.is_tensor(v)]
             if not tensors:
-                raise ValueError(f"No tensor found in D3 vector: {path}")
+                raise ValueError(f"No tensor found in RoRA vector: {path}")
             vector = tensors[0]
         if not torch.is_tensor(vector):
-            raise TypeError(f"Unsupported D3 vector type: {type(vector)}")
+            raise TypeError(f"Unsupported RoRA vector type: {type(vector)}")
         vector = torch.nan_to_num(vector.float().flatten(), nan=0.0, posinf=0.0, neginf=0.0)
         if vector.numel() != n:
             vector = F.interpolate(
@@ -1770,7 +1770,7 @@ class DART(Qwen2_5_VLTextModel):
             ).view(-1)
         return vector.to(device=device)
 
-    def _d3_minmax(self, x: torch.Tensor, eps: float = 1e-7) -> torch.Tensor:
+    def _rora_minmax(self, x: torch.Tensor, eps: float = 1e-7) -> torch.Tensor:
         x = torch.nan_to_num(x.float().flatten(), nan=0.0, posinf=0.0, neginf=0.0)
         if x.numel() <= 0:
             return x
@@ -1779,7 +1779,7 @@ class DART(Qwen2_5_VLTextModel):
         denom = (x_max - x_min).clamp_min(float(eps))
         return (x - x_min) / denom
 
-    def _d3_grid_shape(self, n: int) -> tuple[int, int]:
+    def _rora_grid_shape(self, n: int) -> tuple[int, int]:
         n = max(1, int(n))
         side = int(round(math.sqrt(n)))
         if side * side == n:
@@ -1790,7 +1790,7 @@ class DART(Qwen2_5_VLTextModel):
         w = int(math.ceil(n / h))
         return h, w
 
-    def _d3_attention_anchored_region(
+    def _rora_attention_anchored_region(
         self,
         score: torch.Tensor,
         anchor_count: int,
@@ -1805,7 +1805,7 @@ class DART(Qwen2_5_VLTextModel):
         if anchor_count <= 0:
             return mask
         radius = max(0, int(radius))
-        h, w = self._d3_grid_shape(n)
+        h, w = self._rora_grid_shape(n)
         anchors = torch.topk(score.float().flatten(), k=anchor_count, largest=True, sorted=True).indices.tolist()
         for idx in anchors:
             row, col = divmod(int(idx), w)
@@ -1816,12 +1816,12 @@ class DART(Qwen2_5_VLTextModel):
                         mask[pos] = True
         return mask
 
-    def _d3_local_contrast(self, features: torch.Tensor) -> torch.Tensor:
+    def _rora_local_contrast(self, features: torch.Tensor) -> torch.Tensor:
         n = int(features.shape[0])
         device = features.device
         if n <= 0:
             return torch.empty(0, device=device, dtype=torch.float32)
-        h, w = self._d3_grid_shape(n)
+        h, w = self._rora_grid_shape(n)
         norm_tokens = F.normalize(features.float(), p=2, dim=1)
         local = torch.zeros(n, device=device, dtype=torch.float32)
         for idx in range(n):
@@ -1836,24 +1836,24 @@ class DART(Qwen2_5_VLTextModel):
                 neigh_tensor = torch.tensor(neigh, device=device, dtype=torch.long)
                 sims = torch.mv(norm_tokens[neigh_tensor], norm_tokens[idx])
                 local[idx] = (1.0 - sims).mean()
-        return self._d3_minmax(local)
+        return self._rora_minmax(local)
 
-    def _d3_tag_score(
+    def _rora_detail_scores(
         self,
         raw_score: torch.Tensor,
         features: torch.Tensor,
         aar_mask: torch.Tensor,
-        tag_gate: float,
+        detail_aar_gate: float,
     ) -> torch.Tensor:
-        attn = self._d3_minmax(raw_score.float().clamp_min(0.0))
-        norm = self._d3_minmax(torch.linalg.vector_norm(features.float(), ord=2, dim=1))
-        local = self._d3_local_contrast(features)
-        object_score = self._d3_minmax(0.60 * attn + 0.25 * norm + 0.15 * local)
-        global_score = self._d3_minmax(0.75 * attn + 0.25 * norm)
-        tag_score = self._d3_minmax(0.70 * global_score + 0.30 * object_score + 0.10 * local)
-        return self._d3_minmax(tag_score + float(tag_gate) * aar_mask.float())
+        attn = self._rora_minmax(raw_score.float().clamp_min(0.0))
+        norm = self._rora_minmax(torch.linalg.vector_norm(features.float(), ord=2, dim=1))
+        local = self._rora_local_contrast(features)
+        object_score = self._rora_minmax(0.60 * attn + 0.25 * norm + 0.15 * local)
+        global_score = self._rora_minmax(0.75 * attn + 0.25 * norm)
+        detail_scores = self._rora_minmax(0.70 * global_score + 0.30 * object_score + 0.10 * local)
+        return self._rora_minmax(detail_scores + float(detail_aar_gate) * aar_mask.float())
 
-    def _d2_attention_score(
+    def _rora_attention_score(
         self,
         query_states: torch.Tensor,
         key_states: torch.Tensor,
@@ -1872,7 +1872,7 @@ class DART(Qwen2_5_VLTextModel):
         image_score = attn.mean(dim=1)[0, 0, image_token_start_index:image_token_start_index + image_token_length]
         return image_score.float().flatten()
 
-    def _d2_adjacency(
+    def _rora_graph_adjacency(
         self,
         features: torch.Tensor,
         similarity_threshold: float,
@@ -1902,13 +1902,13 @@ class DART(Qwen2_5_VLTextModel):
         adj.fill_diagonal_(False)
         return adj
 
-    def _d2_graph_select(
+    def _rora_graph_select(
         self,
         features: torch.Tensor,
         score: torch.Tensor,
         keep_k: int,
         similarity_threshold: float,
-        pivot_ratio: float,
+        core_ratio: float,
         spatial_weight: float,
     ) -> torch.Tensor:
         n = int(score.numel())
@@ -1919,13 +1919,13 @@ class DART(Qwen2_5_VLTextModel):
         if keep_k >= n:
             return torch.arange(n, device=device, dtype=torch.long)
 
-        adj = self._d2_adjacency(features, similarity_threshold, spatial_weight)
-        num_pivots = max(1, min(keep_k, int(keep_k * float(pivot_ratio))))
-        pivots = torch.topk(score, k=num_pivots, largest=True, sorted=True).indices.long()
+        adj = self._rora_graph_adjacency(features, similarity_threshold, spatial_weight)
+        core_count = max(1, min(keep_k, int(keep_k * float(core_ratio))))
+        core_tokens = torch.topk(score, k=core_count, largest=True, sorted=True).indices.long()
 
         selected = []
         blocked = torch.zeros(n, device=device, dtype=torch.bool)
-        for idx in pivots.tolist():
+        for idx in core_tokens.tolist():
             if not blocked[idx]:
                 selected.append(idx)
                 blocked[idx] = True
@@ -1952,22 +1952,22 @@ class DART(Qwen2_5_VLTextModel):
 
         return torch.tensor(selected[:keep_k], device=device, dtype=torch.long)
 
-    def _d3_fig_export_dir(self, config: Qwen2_5_VLTextConfig) -> Optional[str]:
-        d3_config = getattr(config, "DART_config", None)
-        if not d3_config:
+    def _rora_fig_export_dir(self, config: Qwen2_5_VLTextConfig) -> Optional[str]:
+        rora_config = getattr(config, "RoRA_config", None)
+        if not rora_config:
             return None
-        export_dir = d3_config.get("d3_fig_export_dir") or os.environ.get("RORA_FIG_EXPORT_DIR")
+        export_dir = rora_config.get("rora_fig_export_dir") or os.environ.get("RORA_FIG_EXPORT_DIR")
         if not export_dir:
             return None
         return os.path.expanduser(str(export_dir))
 
-    def _d3_json_safe(self, value):
+    def _rora_json_safe(self, value):
         if value is None or isinstance(value, (str, int, float, bool)):
             return value
         if isinstance(value, (list, tuple)):
-            return [self._d3_json_safe(item) for item in value]
+            return [self._rora_json_safe(item) for item in value]
         if isinstance(value, dict):
-            return {str(key): self._d3_json_safe(val) for key, val in value.items() if not str(key).startswith("_fig_image")}
+            return {str(key): self._rora_json_safe(val) for key, val in value.items() if not str(key).startswith("_fig_image")}
         if hasattr(value, "tolist"):
             try:
                 return value.tolist()
@@ -1975,53 +1975,53 @@ class DART(Qwen2_5_VLTextModel):
                 return str(value)
         return str(value)
 
-    def _d3_export_figure_materials(
+    def _rora_export_figure_materials(
         self,
         config: Qwen2_5_VLTextConfig,
         raw_score: torch.Tensor,
-        d2_debiased_score: torch.Tensor,
+        rora_debiased_score: torch.Tensor,
         obj_prior: torch.Tensor,
         rora_base_score: torch.Tensor,
         aar_mask: torch.Tensor,
-        pivot_indices: torch.Tensor,
-        tail_indices: torch.Tensor,
-        tag_indices: torch.Tensor,
+        core_indices: torch.Tensor,
+        context_indices: torch.Tensor,
+        detail_indices: torch.Tensor,
         final_indices: torch.Tensor,
-        holov_indices: torch.Tensor,
-        d2_indices: torch.Tensor,
-        holov_indices_source: str,
+        baseline_indices: torch.Tensor,
+        graph_indices: torch.Tensor,
+        baseline_indices_source: str,
     ) -> None:
-        export_dir = self._d3_fig_export_dir(config)
+        export_dir = self._rora_fig_export_dir(config)
         if not export_dir:
             return
-        d3_config = config.DART_config
+        rora_config = config.RoRA_config
         try:
             os.makedirs(export_dir, exist_ok=True)
-            counter = int(d3_config.get("_fig_export_counter", 0))
+            counter = int(rora_config.get("_fig_export_counter", 0))
             sample_dir = os.path.join(export_dir, f"sample_{counter:06d}")
             while os.path.exists(sample_dir):
                 counter += 1
                 sample_dir = os.path.join(export_dir, f"sample_{counter:06d}")
-            d3_config["_fig_export_counter"] = counter + 1
+            rora_config["_fig_export_counter"] = counter + 1
             os.makedirs(sample_dir, exist_ok=False)
 
             tensors = {
                 "raw_score.pt": raw_score,
-                "d2_debiased_score.pt": d2_debiased_score,
+                "rora_debiased_score.pt": rora_debiased_score,
                 "obj_prior.pt": obj_prior,
                 "rora_base_score.pt": rora_base_score,
                 "aar_mask.pt": aar_mask,
-                "pivot_indices.pt": pivot_indices,
-                "tail_indices.pt": tail_indices,
-                "tag_indices.pt": tag_indices,
+                "core_indices.pt": core_indices,
+                "context_indices.pt": context_indices,
+                "detail_indices.pt": detail_indices,
                 "final_indices.pt": final_indices,
-                "holov_indices.pt": holov_indices,
-                "d2_indices.pt": d2_indices,
+                "baseline_indices.pt": baseline_indices,
+                "graph_indices.pt": graph_indices,
             }
             for filename, tensor in tensors.items():
                 torch.save(tensor.detach().cpu(), os.path.join(sample_dir, filename))
 
-            fig_image = d3_config.get("_fig_image")
+            fig_image = rora_config.get("_fig_image")
             image_path = os.path.join(sample_dir, "image.png")
             image_written = False
             if fig_image is not None and hasattr(fig_image, "save"):
@@ -2029,11 +2029,11 @@ class DART(Qwen2_5_VLTextModel):
                 image.save(image_path)
                 image_written = True
 
-            metadata = dict(d3_config.get("_fig_metadata") or {})
-            grid_h, grid_w = self._d3_grid_shape(int(raw_score.numel()))
+            metadata = dict(rora_config.get("_fig_metadata") or {})
+            grid_h, grid_w = self._rora_grid_shape(int(raw_score.numel()))
             public_config = {
                 key: val
-                for key, val in d3_config.items()
+                for key, val in rora_config.items()
                 if not str(key).startswith("_")
             }
             metadata.update(
@@ -2044,39 +2044,39 @@ class DART(Qwen2_5_VLTextModel):
                     "keep_k": int(final_indices.numel()),
                     "grid_h": int(grid_h),
                     "grid_w": int(grid_w),
-                    "method_config_id": "d3all7_r075_p970_obj0600_sim800_tag7_gate460_pool40_cw0350_a16_r3_tw060_sw060",
-                    "method_config": self._d3_json_safe(public_config),
-                    "holov_indices_source": holov_indices_source,
+                    "method_config_id": "rora_core075_prior970_obj0600_sim800_detail7_gate460_pool40_aar16_r3",
+                    "method_config": self._rora_json_safe(public_config),
+                    "baseline_indices_source": baseline_indices_source,
                     "image_written": image_written,
                     "image_path": image_path if image_written else None,
                 }
             )
             with open(os.path.join(sample_dir, "metadata.json"), "w", encoding="utf-8") as f:
-                json.dump(self._d3_json_safe(metadata), f, indent=2, sort_keys=True)
+                json.dump(self._rora_json_safe(metadata), f, indent=2, sort_keys=True)
         except Exception as exc:
-            d3_config["_fig_export_last_error"] = repr(exc)
+            rora_config["_fig_export_last_error"] = repr(exc)
 
-    def _get_retained_image_token_d2(
+    def _get_retained_image_token_graph(
         self,
         config: Qwen2_5_VLTextConfig,
         last_layer_state: torch.Tensor,
         query_states: torch.Tensor,
         key_states: torch.Tensor,
     ) -> torch.Tensor:
-        d2_config = config.DART_config
-        image_token_start_index = int(d2_config["image_token_start_index"])
-        image_token_length = int(d2_config["image_token_length"])
-        reduction_ratio = float(d2_config["reduction_ratio"])
+        graph_config = config.RoRA_config
+        image_token_start_index = int(graph_config["image_token_start_index"])
+        image_token_length = int(graph_config["image_token_length"])
+        reduction_ratio = float(graph_config["reduction_ratio"])
         keep_k = max(1, int(round(image_token_length * (1.0 - reduction_ratio))))
 
-        raw_score = self._d2_attention_score(
+        raw_score = self._rora_attention_score(
             query_states,
             key_states,
             image_token_start_index,
             image_token_length,
         )
-        prior = self._d2_load_prior(
-            d2_config.get("d2_prior_path"),
+        prior = self._rora_load_attention_prior(
+            graph_config.get("rora_prior_path"),
             image_token_length,
             raw_score.device,
         )
@@ -2086,13 +2086,13 @@ class DART(Qwen2_5_VLTextModel):
             score = raw_score
 
         features = last_layer_state[0, image_token_start_index:image_token_start_index + image_token_length, :]
-        local_indices = self._d2_graph_select(
+        local_indices = self._rora_graph_select(
             features=features,
             score=score.float().flatten(),
             keep_k=keep_k,
-            similarity_threshold=float(d2_config.get("d2_similarity_threshold", 0.8)),
-            pivot_ratio=float(d2_config.get("d2_pivot_ratio", 0.7)),
-            spatial_weight=float(d2_config.get("d2_spatial_weight", 0.0)),
+            similarity_threshold=float(graph_config.get("rora_similarity_threshold", 0.8)),
+            core_ratio=float(graph_config.get("rora_graph_core_ratio", 0.7)),
+            spatial_weight=float(graph_config.get("rora_spatial_weight", 0.0)),
         )
         return local_indices + image_token_start_index
 
@@ -2102,12 +2102,12 @@ class DART(Qwen2_5_VLTextModel):
         query_states: torch.Tensor,
         key_states: torch.Tensor,
     ) -> torch.Tensor:
-        fastv_config = config.DART_config
+        fastv_config = config.RoRA_config
         image_token_start_index = int(fastv_config["image_token_start_index"])
         image_token_length = int(fastv_config["image_token_length"])
         reduction_ratio = float(fastv_config["reduction_ratio"])
         keep_k = max(1, int(round(image_token_length * (1.0 - reduction_ratio))))
-        raw_score = self._d2_attention_score(
+        raw_score = self._rora_attention_score(
             query_states,
             key_states,
             image_token_start_index,
@@ -2117,102 +2117,102 @@ class DART(Qwen2_5_VLTextModel):
         local_indices = torch.topk(raw_score, k=keep_k, largest=True, sorted=True).indices.long()
         return local_indices + image_token_start_index
 
-    def _get_retained_image_token_d3(
+    def _get_retained_image_token_rora(
         self,
         config: Qwen2_5_VLTextConfig,
         last_layer_state: torch.Tensor,
         query_states: torch.Tensor,
         key_states: torch.Tensor,
     ) -> torch.Tensor:
-        d3_config = config.DART_config
-        image_token_start_index = int(d3_config["image_token_start_index"])
-        image_token_length = int(d3_config["image_token_length"])
-        reduction_ratio = float(d3_config["reduction_ratio"])
+        rora_config = config.RoRA_config
+        image_token_start_index = int(rora_config["image_token_start_index"])
+        image_token_length = int(rora_config["image_token_length"])
+        reduction_ratio = float(rora_config["reduction_ratio"])
         keep_k = max(1, int(round(image_token_length * (1.0 - reduction_ratio))))
 
-        raw_score = self._d2_attention_score(
+        raw_score = self._rora_attention_score(
             query_states,
             key_states,
             image_token_start_index,
             image_token_length,
         )
-        prior = self._d2_load_prior(
-            d3_config.get("d2_prior_path"),
+        prior = self._rora_load_attention_prior(
+            rora_config.get("rora_prior_path"),
             image_token_length,
             raw_score.device,
         )
         if prior is not None:
-            d2_debiased_score = raw_score / prior
+            rora_debiased_score = raw_score / prior
         else:
-            d2_debiased_score = raw_score
-        rel_score = d2_debiased_score
+            rora_debiased_score = raw_score
+        role_score = rora_debiased_score
 
-        obj_prior = self._d3_load_vector(
-            d3_config.get("d3_obj_prior_path"),
+        obj_prior = self._rora_load_vector(
+            rora_config.get("rora_obj_prior_path"),
             image_token_length,
             raw_score.device,
         )
         if obj_prior is not None:
-            rel_score = rel_score + float(d3_config.get("d3_obj_lambda", 0.0)) * obj_prior
+            role_score = role_score + float(rora_config.get("rora_object_prior_weight", 0.0)) * obj_prior
             obj_prior_export = obj_prior
         else:
             obj_prior_export = torch.zeros_like(raw_score)
 
-        base_score = self._d3_minmax(rel_score)
+        base_score = self._rora_minmax(role_score)
         features = last_layer_state[0, image_token_start_index:image_token_start_index + image_token_length, :]
         n = int(base_score.numel())
         keep_k = max(1, min(keep_k, n))
 
-        pivot_ratio = float(d3_config.get("d3_pivot_ratio", 0.65))
-        num_pivots = max(1, min(keep_k, int(keep_k * pivot_ratio)))
-        pivot_candidates = torch.topk(base_score, k=num_pivots, largest=True, sorted=True).indices.long()
+        core_ratio = float(rora_config.get("rora_core_ratio", 0.65))
+        core_count = max(1, min(keep_k, int(keep_k * core_ratio)))
+        core_candidates = torch.topk(base_score, k=core_count, largest=True, sorted=True).indices.long()
 
-        aar_mask = self._d3_attention_anchored_region(
+        aar_mask = self._rora_attention_anchored_region(
             base_score,
-            anchor_count=int(d3_config.get("d3_cluster_anchor_count", 24)),
-            radius=int(d3_config.get("d3_cluster_radius", 2)),
+            anchor_count=int(rora_config.get("rora_aar_anchor_count", 24)),
+            radius=int(rora_config.get("rora_aar_radius", 2)),
         )
-        inside = float(d3_config.get("d3_cluster_inside_value", 0.25))
-        outside = float(d3_config.get("d3_cluster_outside_value", 1.0))
-        cluster_weight = float(d3_config.get("d3_cluster_weight", 0.05))
+        inside = float(rora_config.get("rora_aar_inside_value", 0.25))
+        outside = float(rora_config.get("rora_aar_outside_value", 1.0))
+        aar_weight = float(rora_config.get("rora_aar_weight", 0.05))
         aar_value = torch.where(
             aar_mask,
             torch.full_like(base_score, inside),
             torch.full_like(base_score, outside),
         )
-        tag_tail_weight = float(d3_config.get("d3_tag_tail_weight", 0.0))
-        if tag_tail_weight > 0:
-            tag_tail_score = self._d3_tag_score(
+        detail_repair_weight = float(rora_config.get("rora_detail_repair_weight", 0.0))
+        if detail_repair_weight > 0:
+            detail_context_scores = self._rora_detail_scores(
                 raw_score=raw_score,
                 features=features,
                 aar_mask=aar_mask,
-                tag_gate=float(d3_config.get("d3_tag_cluster_gate", 0.20)),
+                detail_aar_gate=float(rora_config.get("rora_detail_aar_gate", 0.20)),
             )
-            tail_score = self._d3_minmax(base_score + cluster_weight * aar_value + tag_tail_weight * tag_tail_score)
+            context_scores = self._rora_minmax(base_score + aar_weight * aar_value + detail_repair_weight * detail_context_scores)
         else:
-            tail_score = self._d3_minmax(base_score + cluster_weight * aar_value)
+            context_scores = self._rora_minmax(base_score + aar_weight * aar_value)
 
-        use_graph_mask = bool(d3_config.get("d3_use_graph_mask", True))
+        use_graph_mask = bool(rora_config.get("rora_use_graph_mask", True))
         selected = []
         selected_mask = torch.zeros(n, device=base_score.device, dtype=torch.bool)
         blocked = torch.zeros(n, device=base_score.device, dtype=torch.bool)
         adj = None
         if use_graph_mask:
-            adj = self._d2_adjacency(
+            adj = self._rora_graph_adjacency(
                 features=features,
-                similarity_threshold=float(d3_config.get("d2_similarity_threshold", 0.8)),
-                spatial_weight=float(d3_config.get("d2_spatial_weight", 0.0)),
+                similarity_threshold=float(rora_config.get("rora_similarity_threshold", 0.8)),
+                spatial_weight=float(rora_config.get("rora_spatial_weight", 0.0)),
             )
-            for idx in pivot_candidates.tolist():
+            for idx in core_candidates.tolist():
                 if not blocked[idx]:
                     selected.append(idx)
                     selected_mask[idx] = True
                     blocked[idx] = True
                     blocked |= adj[idx]
         else:
-            selected = pivot_candidates.tolist()
-            selected_mask[pivot_candidates] = True
-            blocked[pivot_candidates] = True
+            selected = core_candidates.tolist()
+            selected_mask[core_candidates] = True
+            blocked[core_candidates] = True
 
         if selected:
             protected_tensor = torch.tensor(selected, device=base_score.device, dtype=torch.long)
@@ -2220,7 +2220,7 @@ class DART(Qwen2_5_VLTextModel):
             protected_tensor = torch.empty(0, device=base_score.device, dtype=torch.long)
 
         if use_graph_mask and len(selected) < keep_k:
-            candidate_scores = tail_score.clone()
+            candidate_scores = context_scores.clone()
             candidate_scores[blocked] = -float("inf")
             while len(selected) < keep_k:
                 idx = int(torch.argmax(candidate_scores).item())
@@ -2233,7 +2233,7 @@ class DART(Qwen2_5_VLTextModel):
                 candidate_scores[blocked] = -float("inf")
 
         if len(selected) < keep_k:
-            fill_scores = tail_score.clone()
+            fill_scores = context_scores.clone()
             fill_scores[selected_mask] = -float("inf")
             need = keep_k - len(selected)
             finite = torch.isfinite(fill_scores)
@@ -2243,49 +2243,49 @@ class DART(Qwen2_5_VLTextModel):
                 selected.extend(fill)
                 selected_mask[torch.tensor(fill, device=base_score.device, dtype=torch.long)] = True
 
-        tag_count = max(0, int(d3_config.get("d3_tag_count", 0)))
-        tag_indices = torch.empty(0, device=base_score.device, dtype=torch.long)
-        if tag_count > 0 and len(selected) > int(protected_tensor.numel()):
+        detail_count = max(0, int(rora_config.get("rora_detail_count", 0)))
+        detail_indices = torch.empty(0, device=base_score.device, dtype=torch.long)
+        if detail_count > 0 and len(selected) > int(protected_tensor.numel()):
             selected_tensor = torch.tensor(selected[:keep_k], device=base_score.device, dtype=torch.long)
             protected_mask = torch.zeros(n, device=base_score.device, dtype=torch.bool)
             if protected_tensor.numel() > 0:
                 protected_mask[protected_tensor] = True
             removable = selected_tensor[~protected_mask[selected_tensor]]
-            replace_count = min(tag_count, int(removable.numel()), n - int(selected_tensor.numel()))
+            replace_count = min(detail_count, int(removable.numel()), n - int(selected_tensor.numel()))
             if replace_count > 0:
-                tag_score = self._d3_tag_score(
+                detail_scores = self._rora_detail_scores(
                     raw_score=raw_score,
                     features=features,
                     aar_mask=aar_mask,
-                    tag_gate=float(d3_config.get("d3_tag_cluster_gate", 0.20)),
+                    detail_aar_gate=float(rora_config.get("rora_detail_aar_gate", 0.20)),
                 )
-                tag_score[selected_tensor] = -float("inf")
-                if bool(d3_config.get("d3_tag_graph_safe", False)) and adj is not None:
-                    tag_score[blocked] = -float("inf")
-                tag_candidate_pool = max(0, int(d3_config.get("d3_tag_candidate_pool", 0)))
-                if tag_candidate_pool > 0:
+                detail_scores[selected_tensor] = -float("inf")
+                if bool(rora_config.get("rora_detail_graph_safe", False)) and adj is not None:
+                    detail_scores[blocked] = -float("inf")
+                detail_candidate_pool = max(0, int(rora_config.get("rora_detail_candidate_pool", 0)))
+                if detail_candidate_pool > 0:
                     pool_scores = base_score.clone()
                     pool_scores[selected_tensor] = -float("inf")
                     finite_pool = torch.isfinite(pool_scores)
                     if finite_pool.any():
-                        pool_k = min(tag_candidate_pool, int(finite_pool.sum().item()))
+                        pool_k = min(detail_candidate_pool, int(finite_pool.sum().item()))
                         pool_indices = torch.topk(pool_scores, k=pool_k, largest=True, sorted=True).indices
                         pool_mask = torch.zeros(n, device=base_score.device, dtype=torch.bool)
                         pool_mask[pool_indices] = True
-                        tag_score[~pool_mask] = -float("inf")
-                finite_tags = torch.isfinite(tag_score)
-                if finite_tags.any():
-                    replace_count = min(replace_count, int(finite_tags.sum().item()))
-                    drop_source = tail_score if tag_candidate_pool > 0 else base_score
+                        detail_scores[~pool_mask] = -float("inf")
+                finite_details = torch.isfinite(detail_scores)
+                if finite_details.any():
+                    replace_count = min(replace_count, int(finite_details.sum().item()))
+                    drop_source = context_scores if detail_candidate_pool > 0 else base_score
                     drop_scores = drop_source[removable]
                     drop_pos = torch.topk(-drop_scores, k=replace_count, largest=True, sorted=True).indices
                     drop = removable[drop_pos]
-                    add = torch.topk(tag_score, k=replace_count, largest=True, sorted=True).indices
+                    add = torch.topk(detail_scores, k=replace_count, largest=True, sorted=True).indices
                     final_mask = torch.zeros(n, device=base_score.device, dtype=torch.bool)
                     final_mask[selected_tensor] = True
                     final_mask[drop] = False
                     final_mask[add] = True
-                    tag_indices = add.long()
+                    detail_indices = add.long()
                     selected_tensor = torch.where(final_mask)[0]
                     if selected_tensor.numel() < keep_k:
                         fill_scores = base_score.clone()
@@ -2296,72 +2296,72 @@ class DART(Qwen2_5_VLTextModel):
                     selected = selected_tensor[:keep_k].tolist()
 
         local_indices = torch.tensor(selected[:keep_k], device=base_score.device, dtype=torch.long)
-        if self._d3_fig_export_dir(config):
-            pivot_mask = torch.zeros(n, device=base_score.device, dtype=torch.bool)
+        if self._rora_fig_export_dir(config):
+            core_mask = torch.zeros(n, device=base_score.device, dtype=torch.bool)
             if protected_tensor.numel() > 0:
-                pivot_mask[protected_tensor] = True
-            tag_mask = torch.zeros(n, device=base_score.device, dtype=torch.bool)
-            if tag_indices.numel() > 0:
-                tag_mask[tag_indices] = True
-            tail_indices = local_indices[~pivot_mask[local_indices] & ~tag_mask[local_indices]]
-            d2_indices = self._d2_graph_select(
+                core_mask[protected_tensor] = True
+            detail_mask = torch.zeros(n, device=base_score.device, dtype=torch.bool)
+            if detail_indices.numel() > 0:
+                detail_mask[detail_indices] = True
+            context_indices = local_indices[~core_mask[local_indices] & ~detail_mask[local_indices]]
+            graph_indices = self._rora_graph_select(
                 features=features,
-                score=d2_debiased_score.float().flatten(),
+                score=rora_debiased_score.float().flatten(),
                 keep_k=keep_k,
-                similarity_threshold=float(d3_config.get("d2_similarity_threshold", 0.8)),
-                pivot_ratio=float(d3_config.get("d2_pivot_ratio", 0.7)),
-                spatial_weight=float(d3_config.get("d2_spatial_weight", 0.0)),
+                similarity_threshold=float(rora_config.get("rora_similarity_threshold", 0.8)),
+                core_ratio=float(rora_config.get("rora_graph_core_ratio", 0.7)),
+                spatial_weight=float(rora_config.get("rora_spatial_weight", 0.0)),
             )
-            holov_indices = torch.empty(0, device=base_score.device, dtype=torch.long)
-            self._d3_export_figure_materials(
+            baseline_indices = torch.empty(0, device=base_score.device, dtype=torch.long)
+            self._rora_export_figure_materials(
                 config=config,
                 raw_score=raw_score.float().flatten(),
-                d2_debiased_score=d2_debiased_score.float().flatten(),
+                rora_debiased_score=rora_debiased_score.float().flatten(),
                 obj_prior=obj_prior_export.float().flatten(),
                 rora_base_score=base_score.float().flatten(),
                 aar_mask=aar_mask.bool().flatten(),
-                pivot_indices=protected_tensor.long().flatten(),
-                tail_indices=tail_indices.long().flatten(),
-                tag_indices=tag_indices.long().flatten(),
+                core_indices=protected_tensor.long().flatten(),
+                context_indices=context_indices.long().flatten(),
+                detail_indices=detail_indices.long().flatten(),
                 final_indices=local_indices.long().flatten(),
-                holov_indices=holov_indices,
-                d2_indices=d2_indices.long().flatten(),
-                holov_indices_source="not_available_in_d3_forward; merge real HoloV export before rendering HoloV comparison figures",
+                baseline_indices=baseline_indices,
+                graph_indices=graph_indices.long().flatten(),
+                baseline_indices_source="not_available_in_rora_forward; merge real baseline export before rendering baseline comparison figures",
             )
         return local_indices + image_token_start_index
 
     def get_retained_image_token(self, config: Qwen2_5_VLTextConfig, last_layer_state: torch.Tensor, any_states: torch.Tensor) -> torch.Tensor:
-        DART_config = config.DART_config
-        K = DART_config['K']  # pruned layer
-        image_token_start_index = DART_config['image_token_start_index']
-        image_token_length = DART_config['image_token_length']
+        RoRA_config = config.RoRA_config
+        K = RoRA_config['K']  # pruned layer
+        image_token_start_index = RoRA_config['image_token_start_index']
+        image_token_length = RoRA_config['image_token_length']
 
-        if DART_config.get("pruner_method", "dart") == "d2":
+        if RoRA_config.get("pruner_method", "rora") == "graph":
             query_states = any_states
-            key_states = DART_config.get("_last_key_states")
+            key_states = RoRA_config.get("_last_key_states")
             if key_states is None:
-                raise RuntimeError("D2 Qwen pruner requires key states")
-            return self._get_retained_image_token_d2(config, last_layer_state, query_states, key_states)
+                raise RuntimeError("Graph Qwen pruner requires key states")
+            return self._get_retained_image_token_graph(config, last_layer_state, query_states, key_states)
 
-        if DART_config.get("pruner_method", "dart") in ("d3", "rora"):
+        if RoRA_config.get("pruner_method", "rora") in ("rora", "rora"):
             query_states = any_states
-            key_states = DART_config.get("_last_key_states")
+            key_states = RoRA_config.get("_last_key_states")
             if key_states is None:
                 raise RuntimeError("RoRA Qwen pruner requires key states")
-            return self._get_retained_image_token_d3(config, last_layer_state, query_states, key_states)
+            return self._get_retained_image_token_rora(config, last_layer_state, query_states, key_states)
 
-        if DART_config.get("pruner_method", "dart") == "fastv":
+        if RoRA_config.get("pruner_method", "rora") == "fastv":
             query_states = any_states
-            key_states = DART_config.get("_last_key_states")
+            key_states = RoRA_config.get("_last_key_states")
             if key_states is None:
                 raise RuntimeError("FastV Qwen pruner requires key states")
             return self._get_retained_image_token_fastv(config, query_states, key_states)
 
-        pivot_image_token = DART_config['pivot_image_token']
-        pivot_text_token = DART_config['pivot_text_token']
+        core_image_token = RoRA_config['core_image_token']
+        core_text_token = RoRA_config['core_text_token']
 
-        reduction_ratio = DART_config['reduction_ratio']
-        TOKEN_TOPK = int(image_token_length * (1 - reduction_ratio) / (pivot_image_token + pivot_text_token))
+        reduction_ratio = RoRA_config['reduction_ratio']
+        TOKEN_TOPK = int(image_token_length * (1 - reduction_ratio) / (core_image_token + core_text_token))
 
         device = last_layer_state.device
 
@@ -2373,8 +2373,8 @@ class DART(Qwen2_5_VLTextModel):
         k_states_image_token_L1_norm = torch.norm(k_states_image_token, p=1, dim=-1)
         k_states_query_token_L1_norm = torch.norm(k_states_query_token, p=1, dim=-1)
 
-        image_indices = (k_states_image_token_L1_norm.topk(pivot_image_token).indices + image_token_start_index).tolist() 
-        query_indices = (k_states_query_token_L1_norm.topk(pivot_text_token).indices + image_token_start_index + image_token_length).tolist()
+        image_indices = (k_states_image_token_L1_norm.topk(core_image_token).indices + image_token_start_index).tolist()
+        query_indices = (k_states_query_token_L1_norm.topk(core_text_token).indices + image_token_start_index + image_token_length).tolist()
         indices_set = set(image_indices + query_indices)
 
         valid_indices = set(range(image_token_start_index, image_token_start_index + image_token_length)) - set(image_indices)

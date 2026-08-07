@@ -25,7 +25,7 @@ from llava.constants import IGNORE_INDEX, IMAGE_TOKEN_INDEX, DEFAULT_IMAGE_PATCH
 
 from llava.mm_utils import get_anyres_image_grid_shape
 
-from .utils import HoloV
+from .utils import RoRAVisualAllocator
 class LlavaMetaModel:
 
     def __init__(self, config):
@@ -159,13 +159,13 @@ class LlavaMetaForCausalLM(ABC):
     # image_attentions
     def encode_images(self, images):
         vision_tower = self.get_model().get_vision_tower()
-        setattr(vision_tower, "holov_mode", getattr(self.config, "holov_mode", "original"))
+        setattr(vision_tower, "rora_visual_mode", getattr(self.config, "rora_visual_mode", "original"))
         vision_outputs = vision_tower(images)
         image_features, image_attentions = vision_outputs
         pre_projector_features = image_features
         image_attentions = image_attentions.mean(dim=1).float()
         image_features = self.get_model().mm_projector(image_features)
-        if str(getattr(self.config, "holov_mode", "original") or "original").lower() == "d2_avg_attention":
+        if str(getattr(self.config, "rora_visual_mode", "original") or "original").lower() == "rora_prior_attention":
             image_features = image_features.to(dtype=self.get_model().embed_tokens.weight.dtype)
         return image_features, image_attentions, pre_projector_features
 
@@ -279,31 +279,31 @@ class LlavaMetaForCausalLM(ABC):
             image_attns = torch.cat(image_attns, dim=0).unsqueeze(0)
             image_preprojs = torch.cat(image_preprojs, dim=0).unsqueeze(0)
 
-        if getattr(self.config, "holov_enable", False):
-            keep_tokens = getattr(self.config, "holov_keep_tokens", None)
+        if getattr(self.config, "rora_visual_enable", False):
+            keep_tokens = getattr(self.config, "rora_visual_keep_tokens", None)
             if keep_tokens is not None:
                 keep_num = int(keep_tokens)
             else:
-                keep_rate = float(getattr(self.config, "holov_keep_rate", 64 / image_features.shape[1]))
+                keep_rate = float(getattr(self.config, "rora_visual_keep_rate", 64 / image_features.shape[1]))
                 keep_num = int(image_features.shape[1] * keep_rate)
             keep_num = max(1, min(image_features.shape[1], keep_num))
-            num_patches = int(getattr(self.config, "holov_num_patches", 16))
-            holov_mode = str(getattr(self.config, "holov_mode", "original"))
-            if not getattr(self.config, "_holov_logged_token_shape", False):
+            num_patches = int(getattr(self.config, "rora_visual_num_patches", 16))
+            rora_visual_mode = str(getattr(self.config, "rora_visual_mode", "original"))
+            if not getattr(self.config, "_rora_visual_logged_token_shape", False):
                 print(
-                    "[HoloV] visual_token_shape "
+                    "[RoRAVisualAllocator] visual_token_shape "
                     f"original={image_features.shape[1]} keep={keep_num} "
                     f"keep_rate={keep_num / image_features.shape[1]:.4f} "
-                    f"keep_tokens={keep_tokens} num_patches={num_patches} holov_mode={holov_mode}",
+                    f"keep_tokens={keep_tokens} num_patches={num_patches} rora_visual_mode={rora_visual_mode}",
                     flush=True,
                 )
-                self.config._holov_logged_token_shape = True
-            image_features = HoloV(
+                self.config._rora_visual_logged_token_shape = True
+            image_features = RoRAVisualAllocator(
                 image_features,
                 image_attns,
                 num_patches=num_patches,
                 new_image_token_num=keep_num,
-                holov_mode=holov_mode,
+                rora_visual_mode=rora_visual_mode,
             )
 
         # TODO: image start / end is not implemented here to support pretraining.

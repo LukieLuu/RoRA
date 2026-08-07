@@ -13,7 +13,7 @@ import torch.utils.checkpoint
 from torch import nn
 from torch.nn import BCEWithLogitsLoss, CrossEntropyLoss, MSELoss
 from .utils import isinstance_str, init_generator
-from .speed_cache import load_d2_prior_score
+from .speed_cache import load_rora_prior_score
 from transformers.modeling_outputs import BaseModelOutputWithPast, CausalLMOutputWithPast, SequenceClassifierOutputWithPast
 import os
 from transformers import AutoConfig
@@ -42,13 +42,13 @@ def _table4_profile_key(args) -> str:
     if args.get("use_relative_attn", False):
         return "relative_prefill_ms"
     if args.get("use_graph_attn", False):
-        if args.get("use_d3", False):
-            return "d3_prefill_ms"
-        if args.get("use_d2_fast", False):
-            return "d2_fast_prefill_ms"
-        return "d2_prefill_ms"
-    if args.get("use_dart", False):
-        return "dart_prefill_ms"
+        if args.get("use_rora", False):
+            return "rora_prefill_ms"
+        if args.get("use_fast_graph", False):
+            return "fast_graph_prefill_ms"
+        return "graph_prefill_ms"
+    if args.get("use_rora", False):
+        return "rora_prefill_ms"
     return "fastv_prefill_ms"
 
 
@@ -76,7 +76,7 @@ def get_table4_patch_profile():
 
 
 def _resolve_prior_path(args, layer_index):
-    prior_path = args.get("d2_prior_path")
+    prior_path = args.get("rora_prior_path")
     if prior_path:
         return prior_path.format(layer=layer_index)
     return f"/path/to/avg_attn/layer_{layer_index}.pt"
@@ -84,7 +84,7 @@ def _resolve_prior_path(args, layer_index):
 
 def _resolve_current_image_token_length(args, model_obj, seq_length: int) -> int:
     configured = int(args.get("fast_v_image_token_length", 576) or 576)
-    lengths = getattr(model_obj, "_d2pruner_last_image_token_lengths", None)
+    lengths = getattr(model_obj, "_rora_last_image_token_lengths", None)
     if lengths:
         try:
             current = int(lengths[0])
@@ -116,42 +116,42 @@ def _save_prune_debug(args, score: torch.Tensor, selected_index: torch.Tensor, s
     args["_save_count"] = save_count + 1
 
 
-def _relobj_minmax(x: torch.Tensor, eps: float = 1e-7) -> torch.Tensor:
+def _rora_minmax(x: torch.Tensor, eps: float = 1e-7) -> torch.Tensor:
     x = x.float().flatten()
     if x.numel() == 0:
         return x
     return (x - x.min()) / (x.max() - x.min() + eps)
 
 
-def _relobj_arg_float(args, name: str, default: float) -> float:
+def _rora_arg_float(args, name: str, default: float) -> float:
     value = args.get(name, None)
     if value is None:
         return float(default)
     return float(value)
 
 
-def _relobj_d3_pivot_count(args, r: int, n: int) -> int:
-    if "d3_pivot_ratio" in args and args.get("d3_pivot_ratio") is not None:
-        pivot_ratio = float(args.get("d3_pivot_ratio"))
+def _rora_core_count(args, r: int, n: int) -> int:
+    if "rora_core_ratio" in args and args.get("rora_core_ratio") is not None:
+        core_ratio = float(args.get("rora_core_ratio"))
     else:
-        pivot_ratio = _relobj_arg_float(args, "pivot_ratio", 0.7)
-    if pivot_ratio <= 0.0:
+        core_ratio = _rora_arg_float(args, "core_ratio", 0.7)
+    if core_ratio <= 0.0:
         return 0
-    num_pivots = int(r * pivot_ratio)
-    if num_pivots <= 0:
-        num_pivots = 1
-    return min(num_pivots, r, n)
+    core_count = int(r * core_ratio)
+    if core_count <= 0:
+        core_count = 1
+    return min(core_count, r, n)
 
 
-def _relobj_zscore(x: torch.Tensor, eps: float = 1e-7) -> torch.Tensor:
+def _rora_zscore(x: torch.Tensor, eps: float = 1e-7) -> torch.Tensor:
     x = x.float().flatten()
     if x.numel() == 0:
         return x
     return (x - x.mean()) / (x.std(unbiased=False) + eps)
 
 
-def _relobj_load_prior_vector(args, name: str, n: int, device: torch.device) -> Optional[torch.Tensor]:
-    prior_dir = args.get("relobj_prior_dir")
+def _rora_load_prior_vector(args, name: str, n: int, device: torch.device) -> Optional[torch.Tensor]:
+    prior_dir = args.get("rora_object_prior_dir")
     if not prior_dir:
         return None
     path = os.path.join(prior_dir, "tensors", name)
@@ -160,7 +160,7 @@ def _relobj_load_prior_vector(args, name: str, n: int, device: torch.device) -> 
     if cached is not None:
         return cached
     if not os.path.exists(path):
-        raise FileNotFoundError(f"RelObj prior tensor not found: {path}")
+        raise FileNotFoundError(f"RoRA prior tensor not found: {path}")
     try:
         value = torch.load(path, map_location="cpu", weights_only=True)
     except TypeError:
@@ -168,28 +168,28 @@ def _relobj_load_prior_vector(args, name: str, n: int, device: torch.device) -> 
     if isinstance(value, dict):
         tensors = [v for v in value.values() if torch.is_tensor(v)]
         if not tensors:
-            raise ValueError(f"No tensor found in RelObj prior tensor: {path}")
+            raise ValueError(f"No tensor found in RoRA prior tensor: {path}")
         value = tensors[0]
     if not torch.is_tensor(value):
-        raise TypeError(f"Unsupported RelObj prior object type: {type(value)}")
+        raise TypeError(f"Unsupported RoRA prior object type: {type(value)}")
     value = value.float().flatten()[: int(n)].to(device=device)
     if int(value.numel()) != int(n):
-        raise ValueError(f"RelObj prior length mismatch: {path} has {value.numel()}, need {n}")
+        raise ValueError(f"RoRA prior length mismatch: {path} has {value.numel()}, need {n}")
     _RELOBJ_PRIOR_CACHE[key] = value
     return value
 
 
-def _relobj_apply_obj_prior(args, image_attention_score: torch.Tensor, n: int, device: torch.device) -> torch.Tensor:
-    lambda_obj = float(args.get("relobj_obj_lambda", 0.0) or 0.0)
+def _rora_apply_obj_prior(args, image_attention_score: torch.Tensor, n: int, device: torch.device) -> torch.Tensor:
+    lambda_obj = float(args.get("rora_object_prior_weight", 0.0) or 0.0)
     if lambda_obj == 0.0:
         return image_attention_score
-    p_obj = _relobj_load_prior_vector(args, "P_obj_ratio_z.pt", n, device=device)
+    p_obj = _rora_load_prior_vector(args, "P_obj_ratio_z.pt", n, device=device)
     if p_obj is None:
         return image_attention_score
-    return _relobj_zscore(image_attention_score) + lambda_obj * p_obj.float().flatten()
+    return _rora_zscore(image_attention_score) + lambda_obj * p_obj.float().flatten()
 
 
-def _relobj_local_contrast(tokens: torch.Tensor, eps: float = 1e-7) -> torch.Tensor:
+def _rora_local_contrast(tokens: torch.Tensor, eps: float = 1e-7) -> torch.Tensor:
     n = int(tokens.shape[0])
     side = int(round(math.sqrt(n)))
     if side * side != n:
@@ -212,15 +212,15 @@ def _relobj_local_contrast(tokens: torch.Tensor, eps: float = 1e-7) -> torch.Ten
     return (out / cnt.clamp_min(1.0)).flatten()
 
 
-def _relobj_cluster_mask_from_score(
+def _rora_aar_mask_from_score(
     score: torch.Tensor,
     anchor_count: int,
     radius: int,
 ) -> torch.Tensor:
-    return _relobj_cluster_mask_from_score_vectorized(score, anchor_count=anchor_count, radius=radius)
+    return _rora_aar_mask_from_score_vectorized(score, anchor_count=anchor_count, radius=radius)
 
 
-def _relobj_cluster_mask_from_score_vectorized(
+def _rora_aar_mask_from_score_vectorized(
     score: torch.Tensor,
     anchor_count: int,
     radius: int,
@@ -248,7 +248,7 @@ def _relobj_cluster_mask_from_score_vectorized(
     return pooled.flatten().bool()
 
 
-def _relobj_d3_adjacency(
+def _rora_adjacency(
     features: torch.Tensor,
     similarity_threshold: float,
     spatial_weight: float,
@@ -279,7 +279,7 @@ def _relobj_d3_adjacency(
     return adj_matrix
 
 
-def _relobj_d3_adjacency_rows(
+def _rora_adjacency_rows(
     norm_tokens: torch.Tensor,
     rows: torch.Tensor,
     similarity_threshold: float,
@@ -313,7 +313,7 @@ def _relobj_d3_adjacency_rows(
     return adj_rows
 
 
-def _relobj_d3_pack_adjacency_bits(adj_cpu: torch.Tensor) -> Optional[List[int]]:
+def _rora_pack_adjacency_bits(adj_cpu: torch.Tensor) -> Optional[List[int]]:
     if np is None:
         return None
     arr = adj_cpu.numpy().astype(np.uint8, copy=False)
@@ -321,16 +321,16 @@ def _relobj_d3_pack_adjacency_bits(adj_cpu: torch.Tensor) -> Optional[List[int]]
     return [int.from_bytes(row.tobytes(), "little") for row in packed]
 
 
-def _relobj_d3_select_indices_numpy_graph_mask(
+def _rora_select_indices_numpy_graph_mask(
     args,
     features: torch.Tensor,
     graph_score: torch.Tensor,
     r: int,
     eps: float = 1e-7,
 ) -> Optional[Tuple[torch.Tensor, torch.Tensor, torch.Tensor, int]]:
-    if os.environ.get("D3_DISABLE_FAST_GRAPH_MASK", "") == "1":
+    if os.environ.get("RoRA_DISABLE_FAST_GRAPH_MASK", "") == "1":
         return None
-    if np is None or not bool(args.get("d3_use_graph_mask", False)):
+    if np is None or not bool(args.get("rora_use_graph_mask", False)):
         return None
     spatial_weight = float(args.get("spatial_weight", 0.0) or 0.0)
     if spatial_weight != 0.0:
@@ -338,52 +338,52 @@ def _relobj_d3_select_indices_numpy_graph_mask(
 
     n = int(features.shape[0])
     device = features.device
-    base_score = _relobj_minmax(graph_score.float().flatten(), eps=eps)
+    base_score = _rora_minmax(graph_score.float().flatten(), eps=eps)
 
     if r >= n:
         full = torch.arange(n, device=device, dtype=torch.long)
-        cluster = torch.ones(n, device=device, dtype=torch.bool)
-        return full, cluster, base_score, min(r, n)
+        aar = torch.ones(n, device=device, dtype=torch.bool)
+        return full, aar, base_score, min(r, n)
     if r <= 0:
         empty = torch.empty(0, device=device, dtype=torch.long)
-        cluster = torch.zeros(n, device=device, dtype=torch.bool)
-        return empty, cluster, base_score, 0
+        aar = torch.zeros(n, device=device, dtype=torch.bool)
+        return empty, aar, base_score, 0
 
-    num_pivots = _relobj_d3_pivot_count(args, r, n)
-    pivot_index = torch.topk(base_score, k=num_pivots, largest=True, sorted=False).indices.long()
+    core_count = _rora_core_count(args, r, n)
+    core_index = torch.topk(base_score, k=core_count, largest=True, sorted=False).indices.long()
 
-    anchor_count = int(args.get("d3_cluster_anchor_count", 24) or 24)
-    radius = int(args.get("d3_cluster_radius", 2) or 2)
-    cluster_mask = _relobj_cluster_mask_from_score(base_score, anchor_count=anchor_count, radius=radius)
+    anchor_count = int(args.get("rora_aar_anchor_count", 24) or 24)
+    radius = int(args.get("rora_aar_radius", 2) or 2)
+    aar_mask = _rora_aar_mask_from_score(base_score, anchor_count=anchor_count, radius=radius)
 
-    cluster_weight = float(args.get("d3_cluster_weight", 0.05) or 0.0)
-    inside_value = float(args.get("d3_cluster_inside_value", 0.25) or 0.25)
-    outside_value = float(args.get("d3_cluster_outside_value", 1.0) or 1.0)
-    cluster_term = torch.where(
-        cluster_mask,
+    aar_weight = float(args.get("rora_aar_weight", 0.05) or 0.0)
+    inside_value = float(args.get("rora_aar_inside_value", 0.25) or 0.25)
+    outside_value = float(args.get("rora_aar_outside_value", 1.0) or 1.0)
+    aar_term = torch.where(
+        aar_mask,
         torch.full_like(base_score, inside_value),
         torch.full_like(base_score, outside_value),
     )
-    tail_score = _relobj_minmax(base_score + cluster_weight * cluster_term, eps=eps)
+    context_scores = _rora_minmax(base_score + aar_weight * aar_term, eps=eps)
 
     selected = torch.empty(r, device=device, dtype=torch.long)
-    selected[:num_pivots] = pivot_index
+    selected[:core_count] = core_index
 
-    current = num_pivots
+    current = core_count
     similarity_threshold = float(args.get("similarity_threshold", 0.8) or 0.8)
     norm_tokens = F.normalize(features.float(), p=2, dim=1)
     adj = torch.mm(norm_tokens, norm_tokens.t()) > similarity_threshold
     adj.fill_diagonal_(False)
     adj_np = adj.cpu().numpy()
 
-    tail_cpu = tail_score.detach().cpu().numpy()
-    pivot_cpu = np.asarray(pivot_index.detach().cpu().numpy(), dtype=np.int64)
+    context_cpu = context_scores.detach().cpu().numpy()
+    core_cpu = np.asarray(core_index.detach().cpu().numpy(), dtype=np.int64)
     masked = np.zeros(n, dtype=np.bool_)
-    if int(pivot_cpu.size) > 0:
-        masked[pivot_cpu] = True
-        masked |= adj_np[pivot_cpu].any(axis=0)
+    if int(core_cpu.size) > 0:
+        masked[core_cpu] = True
+        masked |= adj_np[core_cpu].any(axis=0)
 
-    order = np.lexsort((np.arange(n, dtype=np.int64), -tail_cpu))
+    order = np.lexsort((np.arange(n, dtype=np.int64), -context_cpu))
     added: List[int] = []
     for node in order.tolist():
         if current >= r:
@@ -396,33 +396,33 @@ def _relobj_d3_select_indices_numpy_graph_mask(
         current += 1
 
     if added:
-        selected[num_pivots:current] = torch.tensor(added, device=device, dtype=torch.long)
+        selected[core_count:current] = torch.tensor(added, device=device, dtype=torch.long)
 
     if current < r:
         selected_mask = torch.zeros(n, device=device, dtype=torch.bool)
         selected_mask[selected[:current]] = True
-        remaining = tail_score.clone()
+        remaining = context_scores.clone()
         remaining[selected_mask] = -float("inf")
         need = r - current
         selected[current:] = torch.topk(remaining, k=need, largest=True, sorted=False).indices.long()
 
-    return selected, cluster_mask, tail_score, num_pivots
+    return selected, aar_mask, context_scores, core_count
 
 
-def _relobj_d3_select_indices_fast_graph_mask(
+def _rora_select_indices_fast_graph_mask(
     args,
     features: torch.Tensor,
     graph_score: torch.Tensor,
     r: int,
     eps: float = 1e-7,
 ) -> Optional[Tuple[torch.Tensor, torch.Tensor, torch.Tensor, int]]:
-    numpy_result = _relobj_d3_select_indices_numpy_graph_mask(args, features, graph_score, r, eps=eps)
+    numpy_result = _rora_select_indices_numpy_graph_mask(args, features, graph_score, r, eps=eps)
     if numpy_result is not None:
         return numpy_result
 
-    if os.environ.get("D3_DISABLE_FAST_GRAPH_MASK", "") == "1":
+    if os.environ.get("RoRA_DISABLE_FAST_GRAPH_MASK", "") == "1":
         return None
-    if np is None or not bool(args.get("d3_use_graph_mask", False)):
+    if np is None or not bool(args.get("rora_use_graph_mask", False)):
         return None
     spatial_weight = float(args.get("spatial_weight", 0.0) or 0.0)
     if spatial_weight != 0.0:
@@ -430,56 +430,56 @@ def _relobj_d3_select_indices_fast_graph_mask(
 
     n = int(features.shape[0])
     device = features.device
-    base_score = _relobj_minmax(graph_score.float().flatten(), eps=eps)
+    base_score = _rora_minmax(graph_score.float().flatten(), eps=eps)
 
     if r >= n:
         full = torch.arange(n, device=device, dtype=torch.long)
-        cluster = torch.ones(n, device=device, dtype=torch.bool)
-        return full, cluster, base_score, min(r, n)
+        aar = torch.ones(n, device=device, dtype=torch.bool)
+        return full, aar, base_score, min(r, n)
     if r <= 0:
         empty = torch.empty(0, device=device, dtype=torch.long)
-        cluster = torch.zeros(n, device=device, dtype=torch.bool)
-        return empty, cluster, base_score, 0
+        aar = torch.zeros(n, device=device, dtype=torch.bool)
+        return empty, aar, base_score, 0
 
-    num_pivots = _relobj_d3_pivot_count(args, r, n)
-    pivot_index = torch.topk(base_score, k=num_pivots, largest=True, sorted=False).indices.long()
+    core_count = _rora_core_count(args, r, n)
+    core_index = torch.topk(base_score, k=core_count, largest=True, sorted=False).indices.long()
 
-    anchor_count = int(args.get("d3_cluster_anchor_count", 24) or 24)
-    radius = int(args.get("d3_cluster_radius", 2) or 2)
-    cluster_mask = _relobj_cluster_mask_from_score(base_score, anchor_count=anchor_count, radius=radius)
+    anchor_count = int(args.get("rora_aar_anchor_count", 24) or 24)
+    radius = int(args.get("rora_aar_radius", 2) or 2)
+    aar_mask = _rora_aar_mask_from_score(base_score, anchor_count=anchor_count, radius=radius)
 
-    cluster_weight = float(args.get("d3_cluster_weight", 0.05) or 0.0)
-    inside_value = float(args.get("d3_cluster_inside_value", 0.25) or 0.25)
-    outside_value = float(args.get("d3_cluster_outside_value", 1.0) or 1.0)
-    cluster_term = torch.where(
-        cluster_mask,
+    aar_weight = float(args.get("rora_aar_weight", 0.05) or 0.0)
+    inside_value = float(args.get("rora_aar_inside_value", 0.25) or 0.25)
+    outside_value = float(args.get("rora_aar_outside_value", 1.0) or 1.0)
+    aar_term = torch.where(
+        aar_mask,
         torch.full_like(base_score, inside_value),
         torch.full_like(base_score, outside_value),
     )
-    tail_score = _relobj_minmax(base_score + cluster_weight * cluster_term, eps=eps)
+    context_scores = _rora_minmax(base_score + aar_weight * aar_term, eps=eps)
 
     selected = torch.empty(r, device=device, dtype=torch.long)
-    selected[:num_pivots] = pivot_index
+    selected[:core_count] = core_index
     selected_mask = torch.zeros(n, device=device, dtype=torch.bool)
-    selected_mask[pivot_index] = True
+    selected_mask[core_index] = True
 
-    current = num_pivots
+    current = core_count
     similarity_threshold = float(args.get("similarity_threshold", 0.8) or 0.8)
     norm_tokens = F.normalize(features.float(), p=2, dim=1)
     adj = torch.mm(norm_tokens, norm_tokens.t()) > similarity_threshold
     adj.fill_diagonal_(False)
-    adj_bits = _relobj_d3_pack_adjacency_bits(adj.cpu())
+    adj_bits = _rora_pack_adjacency_bits(adj.cpu())
     if adj_bits is None:
         return None
 
-    tail_cpu = tail_score.detach().cpu().numpy()
-    pivot_cpu = [int(x) for x in pivot_index.detach().cpu().tolist()]
+    context_cpu = context_scores.detach().cpu().numpy()
+    core_cpu = [int(x) for x in core_index.detach().cpu().tolist()]
     masked_bits = 0
-    for idx in pivot_cpu:
+    for idx in core_cpu:
         masked_bits |= (1 << idx) | adj_bits[idx]
 
     added: List[int] = []
-    order = sorted(range(n), key=lambda idx: (-float(tail_cpu[idx]), idx))
+    order = sorted(range(n), key=lambda idx: (-float(context_cpu[idx]), idx))
     for node in order:
         if current >= r:
             break
@@ -492,77 +492,77 @@ def _relobj_d3_select_indices_fast_graph_mask(
 
     if added:
         added_t = torch.tensor(added, device=device, dtype=torch.long)
-        selected[num_pivots:current] = added_t
+        selected[core_count:current] = added_t
         selected_mask[added_t] = True
 
     if current < r:
-        remaining = tail_score.clone()
+        remaining = context_scores.clone()
         remaining[selected_mask] = -float("inf")
         need = r - current
         selected[current:] = torch.topk(remaining, k=need, largest=True, sorted=False).indices.long()
 
-    return selected, cluster_mask, tail_score, num_pivots
+    return selected, aar_mask, context_scores, core_count
 
 
-def _relobj_d3_select_indices(
+def _rora_select_indices(
     args,
     features: torch.Tensor,
     graph_score: torch.Tensor,
     r: int,
     eps: float = 1e-7,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, int]:
-    fast_result = _relobj_d3_select_indices_fast_graph_mask(args, features, graph_score, r, eps=eps)
+    fast_result = _rora_select_indices_fast_graph_mask(args, features, graph_score, r, eps=eps)
     if fast_result is not None:
         return fast_result
 
     n = int(features.shape[0])
     device = features.device
-    base_score = _relobj_minmax(graph_score.float().flatten(), eps=eps)
+    base_score = _rora_minmax(graph_score.float().flatten(), eps=eps)
 
     if r >= n:
         full = torch.arange(n, device=device, dtype=torch.long)
-        cluster = torch.ones(n, device=device, dtype=torch.bool)
-        return full, cluster, base_score, min(r, n)
+        aar = torch.ones(n, device=device, dtype=torch.bool)
+        return full, aar, base_score, min(r, n)
     if r <= 0:
         empty = torch.empty(0, device=device, dtype=torch.long)
-        cluster = torch.zeros(n, device=device, dtype=torch.bool)
-        return empty, cluster, base_score, 0
+        aar = torch.zeros(n, device=device, dtype=torch.bool)
+        return empty, aar, base_score, 0
 
-    num_pivots = _relobj_d3_pivot_count(args, r, n)
-    pivot_index = torch.topk(base_score, k=num_pivots, largest=True, sorted=False).indices.long()
+    core_count = _rora_core_count(args, r, n)
+    core_index = torch.topk(base_score, k=core_count, largest=True, sorted=False).indices.long()
 
-    anchor_count = int(args.get("d3_cluster_anchor_count", 24) or 24)
-    radius = int(args.get("d3_cluster_radius", 2) or 2)
-    cluster_mask = _relobj_cluster_mask_from_score(base_score, anchor_count=anchor_count, radius=radius)
+    anchor_count = int(args.get("rora_aar_anchor_count", 24) or 24)
+    radius = int(args.get("rora_aar_radius", 2) or 2)
+    aar_mask = _rora_aar_mask_from_score(base_score, anchor_count=anchor_count, radius=radius)
 
-    cluster_weight = float(args.get("d3_cluster_weight", 0.05) or 0.0)
-    inside_value = float(args.get("d3_cluster_inside_value", 0.25) or 0.25)
-    outside_value = float(args.get("d3_cluster_outside_value", 1.0) or 1.0)
-    cluster_term = torch.where(
-        cluster_mask,
+    aar_weight = float(args.get("rora_aar_weight", 0.05) or 0.0)
+    inside_value = float(args.get("rora_aar_inside_value", 0.25) or 0.25)
+    outside_value = float(args.get("rora_aar_outside_value", 1.0) or 1.0)
+    aar_term = torch.where(
+        aar_mask,
         torch.full_like(base_score, inside_value),
         torch.full_like(base_score, outside_value),
     )
-    tail_score = _relobj_minmax(base_score + cluster_weight * cluster_term, eps=eps)
+    context_scores = _rora_minmax(base_score + aar_weight * aar_term, eps=eps)
 
     selected = torch.empty(r, device=device, dtype=torch.long)
-    selected[:num_pivots] = pivot_index
+    selected[:core_count] = core_index
     selected_mask = torch.zeros(n, device=device, dtype=torch.bool)
-    selected_mask[pivot_index] = True
+    selected_mask[core_index] = True
 
-    current = num_pivots
-    candidate_scores = tail_score.clone()
+    current = core_count
+    candidate_scores = context_scores.clone()
     min_val = torch.finfo(candidate_scores.dtype).min
-    candidate_scores[pivot_index] = min_val
+    candidate_scores[core_index] = min_val
 
-    if bool(args.get("d3_use_graph_mask", False)):
+    if bool(args.get("rora_use_graph_mask", False)):
         similarity_threshold = float(args.get("similarity_threshold", 0.8) or 0.8)
         spatial_weight = float(args.get("spatial_weight", 0.0) or 0.0)
         norm_tokens = F.normalize(features.float(), p=2, dim=1)
-        if int(pivot_index.numel()) > 0:
-            adj_rows = _relobj_d3_adjacency_rows(
+        if int(core_index.numel()) > 0:
+            adj_rows = _rora_adjacency_rows(
                 norm_tokens,
-                pivot_index,
+                core_index,
                 similarity_threshold=similarity_threshold,
                 spatial_weight=spatial_weight,
             )
@@ -575,7 +575,7 @@ def _relobj_d3_select_indices(
             selected_mask[node] = True
             current += 1
             candidate_scores[node] = min_val
-            adj_rows = _relobj_d3_adjacency_rows(
+            adj_rows = _rora_adjacency_rows(
                 norm_tokens,
                 node.reshape(1),
                 similarity_threshold=similarity_threshold,
@@ -584,16 +584,16 @@ def _relobj_d3_select_indices(
             candidate_scores[adj_rows[0]] = min_val
 
     if current < r:
-        remaining = tail_score.clone()
+        remaining = context_scores.clone()
         remaining[selected_mask] = -float("inf")
         need = r - current
         selected[current:] = torch.topk(remaining, k=need, largest=True, sorted=False).indices.long()
 
-    return selected, cluster_mask, tail_score, num_pivots
+    return selected, aar_mask, context_scores, core_count
 
 
-def _d3_should_request_layer_attention(args, layer_idx: int, seq_length: int) -> bool:
-    if not bool(args.get("use_d3", False)):
+def _rora_should_request_layer_attention(args, layer_idx: int, seq_length: int) -> bool:
+    if not bool(args.get("use_rora", False)):
         return True
     if int(seq_length) <= 1:
         return False
@@ -601,20 +601,20 @@ def _d3_should_request_layer_attention(args, layer_idx: int, seq_length: int) ->
     return prune_layer > 0 and int(layer_idx) == prune_layer - 1
 
 
-def _relobj_decoder_tag_select(
+def _rora_detail_select(
     args,
     features: torch.Tensor,
     raw_attention_score: torch.Tensor,
     core_indices: torch.Tensor,
-    tag_count: int,
-    cluster_mask: Optional[torch.Tensor] = None,
+    detail_count: int,
+    aar_mask: Optional[torch.Tensor] = None,
     eps: float = 1e-7,
 ) -> torch.Tensor:
     n = int(features.shape[0])
-    tag_count = max(0, min(int(tag_count), n - int(core_indices.numel())))
-    if tag_count <= 0:
+    detail_count = max(0, min(int(detail_count), n - int(core_indices.numel())))
+    if detail_count <= 0:
         return torch.empty(0, device=features.device, dtype=torch.long)
-    profile = str(args.get("relobj_tag_profile", "v1") or "v1").lower()
+    profile = str(args.get("rora_detail_profile", "v1") or "v1").lower()
     if profile == "ocrstrong":
         obj_attn, obj_norm, obj_local = 0.65, 0.23, 0.12
         glob_attn, glob_norm = 0.78, 0.22
@@ -623,22 +623,22 @@ def _relobj_decoder_tag_select(
         obj_attn, obj_norm, obj_local = 0.60, 0.25, 0.15
         glob_attn, glob_norm = 0.75, 0.25
         score_global, score_object, score_local = 0.70, 0.30, 0.10
-    attn = _relobj_minmax(raw_attention_score.float().clamp_min(0.0), eps=eps)
-    norm = _relobj_minmax(torch.norm(features.float(), p=2, dim=1), eps=eps)
-    local = _relobj_minmax(_relobj_local_contrast(features.float(), eps=eps), eps=eps)
-    obj = _relobj_minmax(obj_attn * attn + obj_norm * norm + obj_local * local, eps=eps)
-    glob = _relobj_minmax(glob_attn * attn + glob_norm * norm, eps=eps)
-    tag_score = _relobj_minmax(score_global * glob + score_object * obj + score_local * local, eps=eps)
-    tag_cluster_gate = float(args.get("relobj_tag_cluster_gate", 0.0) or 0.0)
-    if tag_cluster_gate != 0.0 and cluster_mask is not None:
-        tag_score = _relobj_minmax(
-            tag_score + tag_cluster_gate * cluster_mask.to(device=features.device, dtype=torch.float32).flatten()[:n],
+    attn = _rora_minmax(raw_attention_score.float().clamp_min(0.0), eps=eps)
+    norm = _rora_minmax(torch.norm(features.float(), p=2, dim=1), eps=eps)
+    local = _rora_minmax(_rora_local_contrast(features.float(), eps=eps), eps=eps)
+    obj = _rora_minmax(obj_attn * attn + obj_norm * norm + obj_local * local, eps=eps)
+    glob = _rora_minmax(glob_attn * attn + glob_norm * norm, eps=eps)
+    detail_scores = _rora_minmax(score_global * glob + score_object * obj + score_local * local, eps=eps)
+    detail_aar_gate = float(args.get("rora_detail_aar_gate", 0.0) or 0.0)
+    if detail_aar_gate != 0.0 and aar_mask is not None:
+        detail_scores = _rora_minmax(
+            detail_scores + detail_aar_gate * aar_mask.to(device=features.device, dtype=torch.float32).flatten()[:n],
             eps=eps,
         )
     mask = torch.ones(n, device=features.device, dtype=torch.bool)
     if int(core_indices.numel()) > 0:
         mask[core_indices.long().clamp(0, n - 1)] = False
-    return torch.topk(tag_score.masked_fill(~mask, -float("inf")), k=tag_count, largest=True, sorted=False).indices.long()
+    return torch.topk(detail_scores.masked_fill(~mask, -float("inf")), k=detail_count, largest=True, sorted=False).indices.long()
 
 
 def repeat_kv(hidden_states: torch.Tensor, n_rep: int) -> torch.Tensor:
@@ -676,7 +676,7 @@ def make_layer_fn(block_class: Type[torch.nn.Module]) -> Type[torch.nn.Module]:
             use_cache: Optional[bool] = False,
             **kwargs,
         ) -> Tuple[torch.FloatTensor, Optional[Tuple[torch.FloatTensor, torch.FloatTensor]]]:
-            args=self._D2Pruner_info["args"]
+            args=self._RoRA_info["args"]
             if "padding_mask" in kwargs:
                 warnings.warn(
                     "Passing `padding_mask` is deprecated and will be removed in v4.37. Please make sure use `attention_mask` instead.`"
@@ -707,7 +707,7 @@ def make_layer_fn(block_class: Type[torch.nn.Module]) -> Type[torch.nn.Module]:
                     use_cache=use_cache,
                     **kwargs,
                 )
-                if bool(args.get("use_d3", False)) and len(attn_outputs) == 3:
+                if bool(args.get("use_rora", False)) and len(attn_outputs) == 3:
                     hidden_states, self_attn_weights, present_key_value = attn_outputs
                     query_states = key_states = value_states = None
                 else:
@@ -729,7 +729,7 @@ def make_layer_fn(block_class: Type[torch.nn.Module]) -> Type[torch.nn.Module]:
                 outputs += (present_key_value,)
             if args["wopos_attnweights"]:
                 return outputs,wopos_attn_weights 
-            if bool(args.get("use_d3", False)):
+            if bool(args.get("use_rora", False)):
                 return outputs
             outputs += (x_states, query_states, key_states, value_states)
             return outputs
@@ -748,7 +748,7 @@ def make_attn_fn(block_class: Type[torch.nn.Module]) -> Type[torch.nn.Module]:
             use_cache: bool = False,
             **kwargs,
         ) -> Tuple[torch.Tensor, Optional[torch.Tensor], Optional[Tuple[torch.Tensor]]]:
-            args=self._D2Pruner_info["args"]
+            args=self._RoRA_info["args"]
             if "padding_mask" in kwargs:
                 warnings.warn(
                     "Passing `padding_mask` is deprecated and will be removed in v4.37. Please make sure use `attention_mask` instead.`"
@@ -815,10 +815,10 @@ def make_attn_fn(block_class: Type[torch.nn.Module]) -> Type[torch.nn.Module]:
     
             key_states = repeat_kv(key_states, num_key_value_groups)
             value_states = repeat_kv(value_states, num_key_value_groups)
-            d3_can_use_sdpa = bool(args.get("use_d3", False)) and not output_attentions and (
+            rora_can_use_sdpa = bool(args.get("use_rora", False)) and not output_attentions and (
                 q_len <= 1 or int(self.layer_idx) >= int(args.get("fast_v_agg_layer", 0) or 0)
             )
-            if d3_can_use_sdpa:
+            if rora_can_use_sdpa:
                 attn_weights = None
                 sdpa_attention_mask = attention_mask.contiguous() if attention_mask is not None else None
                 if sdpa_attention_mask is not None:
@@ -869,23 +869,23 @@ def make_attn_fn(block_class: Type[torch.nn.Module]) -> Type[torch.nn.Module]:
     
             if not output_attentions:
                 attn_weights = None
-            elif bool(args.get("use_d3", False)):
+            elif bool(args.get("use_rora", False)):
                 attn_weights = attn_weights[:, :, -1:, :]
             if args["wopos_attnweights"]:
                 return attn_output, attn_weights, past_key_value, wopos_attn_weights
-            if bool(args.get("use_d3", False)):
+            if bool(args.get("use_rora", False)):
                 return attn_output, attn_weights, past_key_value
             else:
                 return attn_output, attn_weights, past_key_value, query_states, key_states, value_states 
     return MyLlamaAttention
         
-def make_D2Pruner_fn(block_class: Type[torch.nn.Module]) -> Type[torch.nn.Module]:
+def make_RoRA_fn(block_class: Type[torch.nn.Module]) -> Type[torch.nn.Module]:
     """
     Make a patched class on the fly so we don't have to import any specific modules.
     This patch applies ToMe to the forward function of the block.
     """
 
-    class D2PrunerLlamaModel(block_class):
+    class RoRALlamaModel(block_class):
         _parent = block_class
         def __init__(self, config: LlamaConfig):
             self.last_attention = None
@@ -906,9 +906,9 @@ def make_D2Pruner_fn(block_class: Type[torch.nn.Module]) -> Type[torch.nn.Module
             **kwargs,
         ) -> Union[Tuple, BaseModelOutputWithPast]:
             
-            args=self._D2Pruner_info["args"]
-            use_d3 = bool(args.get("use_d3", False))
-            if use_d3:
+            args=self._RoRA_info["args"]
+            use_rora = bool(args.get("use_rora", False))
+            if use_rora:
                 output_attentions = output_attentions if output_attentions is not None else self.config.output_attentions
                 output_hidden_states = output_hidden_states if output_hidden_states is not None else self.config.output_hidden_states
             else:
@@ -976,7 +976,7 @@ def make_D2Pruner_fn(block_class: Type[torch.nn.Module]) -> Type[torch.nn.Module
     
             # embed positions
             hidden_states = inputs_embeds
-            cache_position_embeddings = bool(args.get("use_d3", False))
+            cache_position_embeddings = bool(args.get("use_rora", False))
             position_embeddings = (
                 self.rotary_emb(hidden_states, position_ids)
                 if cache_position_embeddings and hasattr(self, "rotary_emb")
@@ -990,7 +990,7 @@ def make_D2Pruner_fn(block_class: Type[torch.nn.Module]) -> Type[torch.nn.Module
             for decoder_layer in self.layers:
                 if output_hidden_states:
                     all_hidden_states += (hidden_states,)
-                layer_output_attentions = bool(output_attentions) or _d3_should_request_layer_attention(
+                layer_output_attentions = bool(output_attentions) or _rora_should_request_layer_attention(
                     args,
                     decoder_layer.self_attn.layer_idx,
                     seq_length,
@@ -1032,10 +1032,10 @@ def make_D2Pruner_fn(block_class: Type[torch.nn.Module]) -> Type[torch.nn.Module
                             pt_norm_path = _resolve_prior_path(args, K - 1)
                             raw_image_attention_score = self.last_attention.mean(dim=1)[0][-1][SYS_LENGTH:SYS_LENGTH+IMAGE_TOKEN_LENGTH]
                             image_attention_score = raw_image_attention_score
-                            use_d3 = bool(args.get("use_d3", False))
-                            use_d2_fast = bool(args.get("use_d2_fast", False))
-                            if use_d3 or use_d2_fast:
-                                tensor_norm_score = load_d2_prior_score(pt_norm_path, SYS_LENGTH, IMAGE_TOKEN_LENGTH, device)
+                            use_rora = bool(args.get("use_rora", False))
+                            use_fast_graph = bool(args.get("use_fast_graph", False))
+                            if use_rora or use_fast_graph:
+                                tensor_norm_score = load_rora_prior_score(pt_norm_path, SYS_LENGTH, IMAGE_TOKEN_LENGTH, device)
                             else:
                                 tensor_norm = torch.load(pt_norm_path, map_location="cpu").to(device)
                                 tensor_norm_score=tensor_norm.mean(dim=1)[0][-1][SYS_LENGTH:SYS_LENGTH+IMAGE_TOKEN_LENGTH]
@@ -1043,90 +1043,90 @@ def make_D2Pruner_fn(block_class: Type[torch.nn.Module]) -> Type[torch.nn.Module
                             image_attention_score=image_attention_score/(tensor_norm_score+1e-7) 
                             features= hidden_states[0,SYS_LENGTH:SYS_LENGTH+IMAGE_TOKEN_LENGTH,:]
                             R = ATTENTION_RANK
-                            graph_score = _relobj_apply_obj_prior(args, image_attention_score, IMAGE_TOKEN_LENGTH, device)
-                            relobj_tag_count = max(0, min(int(args.get("relobj_tag_count", 0) or 0), R))
-                            relobj_tag_mode = str(args.get("relobj_tag_mode", "reserve") or "reserve").lower()
-                            cluster_mask = None
-                            if not use_d3:
-                                if use_d2_fast:
-                                    from .graph import select_diverse_tokens_with_pivots_fast as select_diverse_tokens_with_pivots
+                            graph_score = _rora_apply_obj_prior(args, image_attention_score, IMAGE_TOKEN_LENGTH, device)
+                            rora_detail_count = max(0, min(int(args.get("rora_detail_count", 0) or 0), R))
+                            rora_detail_mode = str(args.get("rora_detail_mode", "reserve") or "reserve").lower()
+                            aar_mask = None
+                            if not use_rora:
+                                if use_fast_graph:
+                                    from .graph import select_diverse_tokens_with_core_fast as select_diverse_tokens_with_core
                                 else:
-                                    from .graph import select_diverse_tokens_with_pivots
-                            if relobj_tag_count > 0:
-                                if relobj_tag_mode == "tailreplace":
-                                    d3_tail_score = None
-                                    if use_d3:
-                                        base_index, cluster_mask, d3_tail_score, d3_num_pivots = _relobj_d3_select_indices(
+                                    from .graph import select_diverse_tokens_with_core
+                            if rora_detail_count > 0:
+                                if rora_detail_mode == "context_replace":
+                                    rora_context_mix_scores = None
+                                    if use_rora:
+                                        base_index, aar_mask, rora_context_mix_scores, rora_core_count = _rora_select_indices(
                                             args,
                                             features,
                                             graph_score,
                                             R,
                                         )
-                                        relobj_tag_count = min(relobj_tag_count, max(0, R - d3_num_pivots))
+                                        rora_detail_count = min(rora_detail_count, max(0, R - rora_core_count))
                                     else:
-                                        d3_num_pivots = 0
-                                        base_index = select_diverse_tokens_with_pivots(
+                                        rora_core_count = 0
+                                        base_index = select_diverse_tokens_with_core(
                                             features,
                                             R,
                                             graph_score,
                                             similarity_threshold=args['similarity_threshold'],
-                                            pivot_ratio=args['pivot_ratio'],
+                                            core_ratio=args['core_ratio'],
                                             spatial_weight=args["spatial_weight"],
                                             l1_weight=0,
                                             div_weight=0,
                                         ).long()
-                                    keep_core = max(0, R - relobj_tag_count)
+                                    keep_core = max(0, R - rora_detail_count)
                                     if keep_core > 0:
                                         base_pos = base_index.clamp(0, IMAGE_TOKEN_LENGTH - 1)
                                         base_scores = graph_score[base_pos].clone()
-                                        if use_d3 and d3_tail_score is not None:
-                                            tail_keep_score = str(args.get("relobj_tail_keep_score", "graph") or "graph").lower()
-                                            if tail_keep_score == "d3":
-                                                base_scores = d3_tail_score[base_pos].clone()
-                                            elif tail_keep_score == "mix":
-                                                mix = float(args.get("relobj_tail_keep_mix", 0.5) or 0.5)
+                                        if use_rora and rora_context_mix_scores is not None:
+                                            context_score = str(args.get("rora_context_mix_score", "graph") or "graph").lower()
+                                            if context_score == "rora":
+                                                base_scores = rora_context_mix_scores[base_pos].clone()
+                                            elif context_score == "mix":
+                                                mix = float(args.get("rora_context_mix", 0.5) or 0.5)
                                                 mix = max(0.0, min(1.0, mix))
-                                                graph_keep = _relobj_minmax(graph_score.float().flatten(), eps=1e-7)[base_pos]
-                                                d3_keep = d3_tail_score[base_pos]
-                                                base_scores = _relobj_minmax((1.0 - mix) * graph_keep + mix * d3_keep, eps=1e-7)
-                                        if use_d3 and d3_num_pivots > 0:
-                                            base_scores[:d3_num_pivots] = float("inf")
+                                                graph_keep = _rora_minmax(graph_score.float().flatten(), eps=1e-7)[base_pos]
+                                                rora_keep = rora_context_mix_scores[base_pos]
+                                                base_scores = _rora_minmax((1.0 - mix) * graph_keep + mix * rora_keep, eps=1e-7)
+                                        if use_rora and rora_core_count > 0:
+                                            base_scores[:rora_core_count] = float("inf")
                                         keep_pos = torch.topk(base_scores, k=keep_core, largest=True, sorted=False).indices
                                         core_index = base_index[keep_pos]
                                     else:
                                         core_index = torch.empty(0, device=features.device, dtype=torch.long)
                                 else:
-                                    core_R = max(0, R - relobj_tag_count)
-                                    if use_d3:
-                                        core_index, cluster_mask, _, _ = _relobj_d3_select_indices(
+                                    core_R = max(0, R - rora_detail_count)
+                                    if use_rora:
+                                        core_index, aar_mask, _, _ = _rora_select_indices(
                                             args,
                                             features,
                                             graph_score,
                                             core_R,
                                         )
                                     else:
-                                        core_index = select_diverse_tokens_with_pivots(
+                                        core_index = select_diverse_tokens_with_core(
                                             features,
                                             core_R,
                                             graph_score,
                                             similarity_threshold=args['similarity_threshold'],
-                                            pivot_ratio=args['pivot_ratio'],
+                                            core_ratio=args['core_ratio'],
                                             spatial_weight=args["spatial_weight"],
                                             l1_weight=0,
                                             div_weight=0,
                                         )
-                                tag_index = _relobj_decoder_tag_select(
+                                detail_index = _rora_detail_select(
                                     args,
                                     features,
                                     raw_image_attention_score,
                                     core_index,
-                                    relobj_tag_count,
-                                    cluster_mask=cluster_mask,
+                                    rora_detail_count,
+                                    aar_mask=aar_mask,
                                 )
-                                top_attention_rank_index = torch.cat([core_index.long(), tag_index.long()], dim=0) + SYS_LENGTH
+                                top_attention_rank_index = torch.cat([core_index.long(), detail_index.long()], dim=0) + SYS_LENGTH
                             else:
-                                if use_d3:
-                                    base_index, cluster_mask, _, _ = _relobj_d3_select_indices(
+                                if use_rora:
+                                    base_index, aar_mask, _, _ = _rora_select_indices(
                                         args,
                                         features,
                                         graph_score,
@@ -1134,48 +1134,8 @@ def make_D2Pruner_fn(block_class: Type[torch.nn.Module]) -> Type[torch.nn.Module
                                     )
                                     top_attention_rank_index = base_index.long() + SYS_LENGTH
                                 else:
-                                    top_attention_rank_index = select_diverse_tokens_with_pivots(features, R,graph_score, similarity_threshold=args['similarity_threshold'], pivot_ratio=args['pivot_ratio'],spatial_weight=args["spatial_weight"],l1_weight=0,div_weight=0)+ SYS_LENGTH
+                                    top_attention_rank_index = select_diverse_tokens_with_core(features, R,graph_score, similarity_threshold=args['similarity_threshold'], core_ratio=args['core_ratio'],spatial_weight=args["spatial_weight"],l1_weight=0,div_weight=0)+ SYS_LENGTH
                             _save_prune_debug(args, graph_score, top_attention_rank_index, SYS_LENGTH)
-                        ############# DART
-                        elif args['use_dart']:
-                            last_layer_state = layer_outputs[0]
-                            last_layer_state = self.norm(last_layer_state)
-                            any_states = layer_outputs[-2]  # key_states
-                            pivot_image_token = 4
-                            pivot_text_token = 4
-                            device = last_layer_state.device
-                            
-                            TOKEN_TOPK = math.ceil((MAX_NUM_TRUNCTION if MAX_NUM_TRUNCTION is not None else ATTENTION_RANK ) // (pivot_image_token + pivot_text_token))                                
-                            any_states = any_states.permute(0, 2, 1, 3).reshape(any_states.shape[0], any_states.shape[2], -1)
-                            k_states_image_token = any_states[0][SYS_LENGTH:SYS_LENGTH+IMAGE_TOKEN_LENGTH, :] # [576,4096]
-                            k_states_query_token = any_states[0][SYS_LENGTH+IMAGE_TOKEN_LENGTH:, :]
-                            k_states_image_token_L1_norm = torch.norm(k_states_image_token, p=1, dim=-1)
-                            k_states_query_token_L1_norm = torch.norm(k_states_query_token, p=1, dim=-1)  
-                            image_indices = (k_states_image_token_L1_norm.topk(pivot_image_token).indices + SYS_LENGTH).tolist() 
-                            query_indices = (k_states_query_token_L1_norm.topk(pivot_text_token).indices + SYS_LENGTH + IMAGE_TOKEN_LENGTH).tolist()
-                            indices_set = set(image_indices + query_indices) #Pivot token indices
-                    
-                            valid_indices = set(range(SYS_LENGTH, SYS_LENGTH + IMAGE_TOKEN_LENGTH)) - set(image_indices) # 非pivot的image token
-                            valid_indices_list = list(valid_indices) 
-
-                            for item in list(indices_set): # 遍历每个pivot TOKEN，找到最不相似的TOKEN_TOPK 个iamge token
-                                valid_vectors = last_layer_state[0][valid_indices_list, :] #（vaild_image_num,c）
-                                
-                                cos_sim = -torch.nn.functional.cosine_similarity(last_layer_state[0][item, :], valid_vectors, dim=-1)
-                                top_k_indices = cos_sim.topk(TOKEN_TOPK).indices # Consine Sim 的值最小 image token
-                    
-                                top_k_real_indices = [valid_indices_list[i] for i in top_k_indices]
-                                indices_set.update(top_k_real_indices) # 将选中的差异最大的image token 加入到indices_set 中
-                                valid_indices.difference_update(top_k_real_indices) # 移除选中的image token 
-                                valid_indices_list = list(valid_indices)  
-                    
-                            indices_set.difference_update(query_indices) #移除text pivot token
-                    
-                            top_attention_rank_index = torch.tensor(list(indices_set), device=device)
-                            top_attention_rank_index=top_attention_rank_index[:ATTENTION_RANK]
-                            if args.get('save_pt', False):
-                                image_attention_score = self.last_attention.mean(dim=1)[0][-1][SYS_LENGTH:SYS_LENGTH+IMAGE_TOKEN_LENGTH]
-                                _save_prune_debug(args, image_attention_score, top_attention_rank_index, SYS_LENGTH)
                         ############# FASTV
                         else: 
                             image_attention_score = self.last_attention.mean(dim=1)[0][-1][SYS_LENGTH:SYS_LENGTH+IMAGE_TOKEN_LENGTH] 
@@ -1191,7 +1151,7 @@ def make_D2Pruner_fn(block_class: Type[torch.nn.Module]) -> Type[torch.nn.Module
 
                         if attention_mask is not None:
                             attention_mask = attention_mask[:,:,:hidden_states.shape[1],:hidden_states.shape[1]]
-                            if use_d3 and attention_mask.shape[1] == 1:
+                            if use_rora and attention_mask.shape[1] == 1:
                                 post_prune_heads = int(getattr(decoder_layer.self_attn, "num_heads", attention_mask.shape[1]))
                                 attention_mask = attention_mask.expand(
                                     batch_size,
@@ -1252,13 +1212,12 @@ def make_D2Pruner_fn(block_class: Type[torch.nn.Module]) -> Type[torch.nn.Module
                 attentions=all_self_attns,
             )        
             
-    return D2PrunerLlamaModel
+    return RoRALlamaModel
 
 
 def apply_patch(
         model: torch.nn.Module,
         use_fast_v:bool=True,
-        use_dart:bool=False,
         use_graph_attn:bool=False,
         use_relative_attn:bool=False,
         fast_v_attention_ratio:float=0.5,
@@ -1267,37 +1226,36 @@ def apply_patch(
         fast_v_image_token_length:int =576,
         fast_v_keep_k:int=0,
         similarity_threshold:float=0.8,
-        pivot_ratio:float=0.7,
+        core_ratio:float=0.7,
         spatial_weight:float=0.5,
-        d2_prior_path:str=None,
-        use_d2_fast:bool=False,
-        relobj_prior_dir:str=None,
-        relobj_obj_lambda:float=0.0,
-        relobj_tag_count:int=0,
-        relobj_tag_profile:str="v1",
-        relobj_tag_mode:str="reserve",
-        relobj_tag_cluster_gate:float=0.0,
-        relobj_tail_keep_score:str="graph",
-        relobj_tail_keep_mix:float=0.5,
-        use_d3:bool=False,
-        d3_pivot_ratio:float=0.7,
-        d3_cluster_anchor_count:int=24,
-        d3_cluster_radius:int=2,
-        d3_cluster_weight:float=0.05,
-        d3_cluster_inside_value:float=0.25,
-        d3_cluster_outside_value:float=1.0,
-        d3_use_graph_mask:bool=False,
+        rora_prior_path:str=None,
+        use_fast_graph:bool=False,
+        rora_object_prior_dir:str=None,
+        rora_object_prior_weight:float=0.0,
+        rora_detail_count:int=0,
+        rora_detail_profile:str="v1",
+        rora_detail_mode:str="reserve",
+        rora_detail_aar_gate:float=0.0,
+        rora_context_mix_score:str="graph",
+        rora_context_mix:float=0.5,
+        use_rora:bool=False,
+        rora_core_ratio:float=0.7,
+        rora_aar_anchor_count:int=24,
+        rora_aar_radius:int=2,
+        rora_aar_weight:float=0.05,
+        rora_aar_inside_value:float=0.25,
+        rora_aar_outside_value:float=1.0,
+        rora_use_graph_mask:bool=False,
         window_size:int=0,
         save_pt:bool=False,
         save_path:str="",
         table4_profile_enabled:bool=False,
 ):
     
-    model._D2Pruner_info = {
+    model._RoRA_info = {
         "hooks": [],
         "args": {
             "use_fast_v":use_fast_v,
-            "use_dart":use_dart,
             "use_graph_attn":use_graph_attn,
             "use_relative_attn":use_relative_attn,
             "fast_v_sys_length":fast_v_sys_length,
@@ -1306,26 +1264,26 @@ def apply_patch(
             "fast_v_attention_ratio":fast_v_attention_ratio,
             "fast_v_agg_layer":fast_v_agg_layer,
             "similarity_threshold":similarity_threshold,
-            "pivot_ratio":pivot_ratio,
+            "core_ratio":core_ratio,
             "spatial_weight":spatial_weight,
-            "d2_prior_path":d2_prior_path,
-            "use_d2_fast":use_d2_fast,
-            "relobj_prior_dir":relobj_prior_dir,
-            "relobj_obj_lambda":relobj_obj_lambda,
-            "relobj_tag_count":relobj_tag_count,
-            "relobj_tag_profile":relobj_tag_profile,
-            "relobj_tag_mode":relobj_tag_mode,
-            "relobj_tag_cluster_gate":relobj_tag_cluster_gate,
-            "relobj_tail_keep_score":relobj_tail_keep_score,
-            "relobj_tail_keep_mix":relobj_tail_keep_mix,
-            "use_d3":use_d3,
-            "d3_pivot_ratio":d3_pivot_ratio,
-            "d3_cluster_anchor_count":d3_cluster_anchor_count,
-            "d3_cluster_radius":d3_cluster_radius,
-            "d3_cluster_weight":d3_cluster_weight,
-            "d3_cluster_inside_value":d3_cluster_inside_value,
-            "d3_cluster_outside_value":d3_cluster_outside_value,
-            "d3_use_graph_mask":d3_use_graph_mask,
+            "rora_prior_path":rora_prior_path,
+            "use_fast_graph":use_fast_graph,
+            "rora_object_prior_dir":rora_object_prior_dir,
+            "rora_object_prior_weight":rora_object_prior_weight,
+            "rora_detail_count":rora_detail_count,
+            "rora_detail_profile":rora_detail_profile,
+            "rora_detail_mode":rora_detail_mode,
+            "rora_detail_aar_gate":rora_detail_aar_gate,
+            "rora_context_mix_score":rora_context_mix_score,
+            "rora_context_mix":rora_context_mix,
+            "use_rora":use_rora,
+            "rora_core_ratio":rora_core_ratio,
+            "rora_aar_anchor_count":rora_aar_anchor_count,
+            "rora_aar_radius":rora_aar_radius,
+            "rora_aar_weight":rora_aar_weight,
+            "rora_aar_inside_value":rora_aar_inside_value,
+            "rora_aar_outside_value":rora_aar_outside_value,
+            "rora_use_graph_mask":rora_use_graph_mask,
             "window_size":window_size,
             "save_pt":save_pt,
             "save_path":save_path,
@@ -1336,15 +1294,15 @@ def apply_patch(
 
     for _, module in model.named_modules():
         if isinstance_str(module, "LlavaLlamaModel"):
-            module.__class__ = make_D2Pruner_fn(module.__class__)
-            module._D2Pruner_info = model._D2Pruner_info
+            module.__class__ = make_RoRA_fn(module.__class__)
+            module._RoRA_info = model._RoRA_info
         
         if isinstance_str(module, "LlamaDecoderLayer"):
             module.__class__ = make_layer_fn(module.__class__)
-            module._D2Pruner_info = model._D2Pruner_info
+            module._RoRA_info = model._RoRA_info
         if isinstance_str(module, "LlamaAttention"):
             module.__class__ = make_attn_fn(module.__class__)
-            module._D2Pruner_info = model._D2Pruner_info
+            module._RoRA_info = model._RoRA_info
 
         
     return model

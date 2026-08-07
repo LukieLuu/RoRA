@@ -66,11 +66,11 @@ def _spatial_adjacency_cached(num_tokens: int, device: torch.device, dtype: torc
     return spatial_adj
 
 
-def select_comprehensive_pivots(
+def select_semantic_core(
     tokens,
     attention_scores,
     sim_matrix,
-    num_pivots,
+    core_count,
     l1_weight,
     div_weight,
 ):
@@ -84,26 +84,26 @@ def select_comprehensive_pivots(
     attn_weight = 1.0 - l1_weight - div_weight
     composite_scores = l1_weight * norm_l1 + attn_weight * norm_attn + div_weight * norm_div
 
-    _, top_indices = torch.topk(composite_scores, num_pivots)
+    _, top_indices = torch.topk(composite_scores, core_count)
     return top_indices.tolist(), composite_scores
 
 
-def _pivot_count(R: int, N: int, pivot_ratio) -> int:
-    ratio = 0.7 if pivot_ratio is None else float(pivot_ratio)
+def _core_count(R: int, N: int, core_ratio) -> int:
+    ratio = 0.7 if core_ratio is None else float(core_ratio)
     if ratio <= 0.0:
         return 0
-    num_pivots = int(R * ratio)
-    if num_pivots <= 0:
-        num_pivots = 1
-    return min(num_pivots, R, N)
+    core_count = int(R * ratio)
+    if core_count <= 0:
+        core_count = 1
+    return min(core_count, R, N)
 
 
-def select_diverse_tokens_with_pivots(
+def select_diverse_tokens_with_core(
     tokens,
     R,
     image_attention_score,
     similarity_threshold=0.8,
-    pivot_ratio=0.7,
+    core_ratio=0.7,
     spatial_weight=0.5,
     l1_weight=0,
     div_weight=0,
@@ -123,25 +123,25 @@ def select_diverse_tokens_with_pivots(
     adj_matrix = sim_matrix > similarity_threshold
     adj_matrix.fill_diagonal_(False)
 
-    num_pivots = _pivot_count(R, N, pivot_ratio)
-    pivot_list, composite_scores = select_comprehensive_pivots(
-        tokens, image_attention_score, sim_matrix, num_pivots, l1_weight, div_weight
+    core_count = _core_count(R, N, core_ratio)
+    core_list, composite_scores = select_semantic_core(
+        tokens, image_attention_score, sim_matrix, core_count, l1_weight, div_weight
     )
-    pivot_tensor = torch.tensor(pivot_list, device=device, dtype=torch.long)
+    core_tensor = torch.tensor(core_list, device=device, dtype=torch.long)
 
     selected_indices = torch.zeros(R, dtype=torch.long, device=device)
     selected_mask = torch.zeros(N, dtype=torch.bool, device=device)
-    selected_indices[:num_pivots] = pivot_tensor
-    selected_mask[pivot_tensor] = True
+    selected_indices[:core_count] = core_tensor
+    selected_mask[core_tensor] = True
 
     candidate_scores = composite_scores.clone()
     min_val = torch.finfo(candidate_scores.dtype).min
-    candidate_scores[pivot_tensor] = min_val
-    if len(pivot_tensor) > 0:
-        pivot_neighbors_mask = torch.any(adj_matrix[pivot_tensor], dim=0)
-        candidate_scores[pivot_neighbors_mask] = min_val
+    candidate_scores[core_tensor] = min_val
+    if len(core_tensor) > 0:
+        core_neighbors_mask = torch.any(adj_matrix[core_tensor], dim=0)
+        candidate_scores[core_neighbors_mask] = min_val
 
-    current_selection_count = num_pivots
+    current_selection_count = core_count
     while current_selection_count < R:
         node = torch.argmax(candidate_scores)
         if candidate_scores[node] <= min_val + 1:
@@ -164,12 +164,12 @@ def select_diverse_tokens_with_pivots(
     return selected_indices
 
 
-def select_diverse_tokens_with_pivots_fast(
+def select_diverse_tokens_with_core_fast(
     tokens,
     R,
     image_attention_score,
     similarity_threshold=0.8,
-    pivot_ratio=0.7,
+    core_ratio=0.7,
     spatial_weight=0.5,
     l1_weight=0,
     div_weight=0,
@@ -189,25 +189,25 @@ def select_diverse_tokens_with_pivots_fast(
     adj_matrix = sim_matrix > similarity_threshold
     adj_matrix.fill_diagonal_(False)
 
-    num_pivots = _pivot_count(R, N, pivot_ratio)
-    pivot_list, composite_scores = select_comprehensive_pivots(
-        tokens, image_attention_score, sim_matrix, num_pivots, l1_weight, div_weight
+    core_count = _core_count(R, N, core_ratio)
+    core_list, composite_scores = select_semantic_core(
+        tokens, image_attention_score, sim_matrix, core_count, l1_weight, div_weight
     )
-    pivot_tensor = torch.tensor(pivot_list, device=device, dtype=torch.long)
+    core_tensor = torch.tensor(core_list, device=device, dtype=torch.long)
 
     selected_indices = torch.zeros(R, dtype=torch.long, device=device)
     selected_mask = torch.zeros(N, dtype=torch.bool, device=device)
-    selected_indices[:num_pivots] = pivot_tensor
-    selected_mask[pivot_tensor] = True
+    selected_indices[:core_count] = core_tensor
+    selected_mask[core_tensor] = True
 
     candidate_scores = composite_scores.clone()
     min_val = torch.finfo(candidate_scores.dtype).min
-    candidate_scores[pivot_tensor] = min_val
-    if len(pivot_tensor) > 0:
-        pivot_neighbors_mask = torch.any(adj_matrix[pivot_tensor], dim=0)
-        candidate_scores[pivot_neighbors_mask] = min_val
+    candidate_scores[core_tensor] = min_val
+    if len(core_tensor) > 0:
+        core_neighbors_mask = torch.any(adj_matrix[core_tensor], dim=0)
+        candidate_scores[core_neighbors_mask] = min_val
 
-    current_selection_count = num_pivots
+    current_selection_count = core_count
     while current_selection_count < R:
         node = torch.argmax(candidate_scores)
         if candidate_scores[node] <= min_val + 1:

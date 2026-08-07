@@ -23,7 +23,7 @@ from torch.utils.data import Dataset, DataLoader
 
 from PIL import Image
 import math
-import d2pruner
+import rora
 
 
 def split_list(lst, n):
@@ -152,14 +152,14 @@ def _write_table4_profile(profile_path, profile):
     if output_dir:
         os.makedirs(output_dir, exist_ok=True)
     try:
-        import d2pruner.patch as d2_patch
+        import rora.patch as rora_patch
 
-        get_patch_profile = getattr(d2_patch, "get_table4_patch_profile", None)
+        get_patch_profile = getattr(rora_patch, "get_table4_patch_profile", None)
         if get_patch_profile is not None:
             for name, values in get_patch_profile().items():
                 profile.setdefault(name, []).extend(values)
     except Exception as exc:
-        profile.setdefault("hook_errors", []).append(f"d2patch_profile:{type(exc).__name__}:{exc}")
+        profile.setdefault("hook_errors", []).append(f"rora_patch_profile:{type(exc).__name__}:{exc}")
     payload = {
         "summary": {
             name: _summarize_profile_values(values)
@@ -176,78 +176,78 @@ def install_table4_profile_hooks(args):
     if not args.table4_profile_file:
         return None
 
-    profile = {"holov_ms": [], "rora_select_ms": [], "d2_select_ms": [], "hook_errors": []}
+    profile = {"rora_visual_ms": [], "rora_select_ms": [], "graph_select_ms": [], "hook_errors": []}
 
     try:
         import llava.model.llava_arch as llava_arch
 
-        original_holov = llava_arch.HoloV
+        original_rora_visual = llava_arch.RoRAVisualAllocator
 
-        def timed_holov(*hook_args, **hook_kwargs):
-            result, elapsed_ms = _timed_call_ms(lambda: original_holov(*hook_args, **hook_kwargs))
-            profile["holov_ms"].append(elapsed_ms)
+        def timed_rora_visual(*hook_args, **hook_kwargs):
+            result, elapsed_ms = _timed_call_ms(lambda: original_rora_visual(*hook_args, **hook_kwargs))
+            profile["rora_visual_ms"].append(elapsed_ms)
             return result
 
-        llava_arch.HoloV = timed_holov
+        llava_arch.RoRAVisualAllocator = timed_rora_visual
     except Exception as exc:
-        profile["hook_errors"].append(f"holov:{type(exc).__name__}:{exc}")
+        profile["hook_errors"].append(f"rora_visual:{type(exc).__name__}:{exc}")
 
     try:
-        import d2pruner.patch as d2_patch
+        import rora.patch as rora_patch
 
-        original_rora_select = d2_patch._relobj_d3_select_indices
+        original_rora_select = rora_patch._rora_select_indices
 
         def timed_rora_select(*hook_args, **hook_kwargs):
             result, elapsed_ms = _timed_call_ms(lambda: original_rora_select(*hook_args, **hook_kwargs))
             profile["rora_select_ms"].append(elapsed_ms)
             return result
 
-        d2_patch._relobj_d3_select_indices = timed_rora_select
+        rora_patch._rora_select_indices = timed_rora_select
     except Exception as exc:
         profile["hook_errors"].append(f"rora:{type(exc).__name__}:{exc}")
 
     try:
-        import d2pruner.graph as d2_graph
+        import rora.graph as rora_graph
 
-        original_d2_select = d2_graph.select_diverse_tokens_with_pivots
+        original_graph_select = rora_graph.select_diverse_tokens_with_core
 
-        def timed_d2_select(*hook_args, **hook_kwargs):
-            result, elapsed_ms = _timed_call_ms(lambda: original_d2_select(*hook_args, **hook_kwargs))
-            profile["d2_select_ms"].append(elapsed_ms)
+        def timed_graph_select(*hook_args, **hook_kwargs):
+            result, elapsed_ms = _timed_call_ms(lambda: original_graph_select(*hook_args, **hook_kwargs))
+            profile["graph_select_ms"].append(elapsed_ms)
             return result
 
-        d2_graph.select_diverse_tokens_with_pivots = timed_d2_select
+        rora_graph.select_diverse_tokens_with_core = timed_graph_select
 
-        if hasattr(d2_graph, "select_diverse_tokens_with_pivots_fast"):
-            original_d2_fast_select = d2_graph.select_diverse_tokens_with_pivots_fast
+        if hasattr(rora_graph, "select_diverse_tokens_with_core_fast"):
+            original_fast_graph_select = rora_graph.select_diverse_tokens_with_core_fast
 
-            def timed_d2_fast_select(*hook_args, **hook_kwargs):
-                result, elapsed_ms = _timed_call_ms(lambda: original_d2_fast_select(*hook_args, **hook_kwargs))
-                profile["d2_select_ms"].append(elapsed_ms)
+            def timed_fast_graph_select(*hook_args, **hook_kwargs):
+                result, elapsed_ms = _timed_call_ms(lambda: original_fast_graph_select(*hook_args, **hook_kwargs))
+                profile["graph_select_ms"].append(elapsed_ms)
                 return result
 
-            d2_graph.select_diverse_tokens_with_pivots_fast = timed_d2_fast_select
+            rora_graph.select_diverse_tokens_with_core_fast = timed_fast_graph_select
     except Exception as exc:
-        profile["hook_errors"].append(f"d2:{type(exc).__name__}:{exc}")
+        profile["hook_errors"].append(f"graph:{type(exc).__name__}:{exc}")
 
     return profile
 
 
-def configure_holov_pruner(args, model):
-    if not args.use_holov_pruner:
+def configure_rora_visual_pruner(args, model):
+    if not args.use_rora_visual_pruner:
         return
-    if args.holov_keep_k <= 0:
-        raise ValueError("--holov-keep-k must be positive when --use-holov-pruner is set")
-    model.config.holov_enable = True
-    model.config.holov_keep_tokens = int(args.holov_keep_k)
-    model.config.holov_keep_rate = float(args.holov_keep_k) / float(args.fast_v_image_token_length)
-    model.config.holov_num_patches = int(args.holov_num_patches)
-    model.config.holov_mode = str(args.holov_mode)
+    if args.rora_visual_keep_k <= 0:
+        raise ValueError("--rora-visual-keep-k must be positive when --use-rora-visual-pruner is set")
+    model.config.rora_visual_enable = True
+    model.config.rora_visual_keep_tokens = int(args.rora_visual_keep_k)
+    model.config.rora_visual_keep_rate = float(args.rora_visual_keep_k) / float(args.fast_v_image_token_length)
+    model.config.rora_visual_num_patches = int(args.rora_visual_num_patches)
+    model.config.rora_visual_mode = str(args.rora_visual_mode)
     print(
-        "[native-holov] enabled "
-        f"keep_k={args.holov_keep_k} image_tokens={args.fast_v_image_token_length} "
-        f"keep_rate={model.config.holov_keep_rate:.6f} "
-        f"num_patches={args.holov_num_patches} mode={args.holov_mode}",
+        "[rora-visual] enabled "
+        f"keep_k={args.rora_visual_keep_k} image_tokens={args.fast_v_image_token_length} "
+        f"keep_rate={model.config.rora_visual_keep_rate:.6f} "
+        f"num_patches={args.rora_visual_num_patches} mode={args.rora_visual_mode}",
         flush=True,
     )
 
@@ -266,55 +266,54 @@ def eval_model(args):
         attn_implementation="eager",
     )
     table4_profile = install_table4_profile_hooks(args)
-    configure_holov_pruner(args, model)
-    if args.use_d2_pruner:
-        model = d2pruner.apply_patch(
+    configure_rora_visual_pruner(args, model)
+    if args.use_rora_pruner:
+        model = rora.apply_patch(
             model,
             use_fast_v=True,
             use_graph_attn=args.use_graph_attn,
             use_relative_attn=args.use_relative_attn,
-            use_dart=args.use_dart,
             fast_v_sys_length=args.fast_v_sys_length,
             fast_v_image_token_length=args.fast_v_image_token_length,
             fast_v_keep_k=args.fast_v_keep_k,
             fast_v_attention_ratio=args.fast_v_attention_ratio,
             fast_v_agg_layer=args.fast_v_agg_layer,
             similarity_threshold=args.similarity_threshold,
-            pivot_ratio=args.pivot_ratio,
+            core_ratio=args.core_ratio,
             spatial_weight=args.spatial_weight,
-            d2_prior_path=args.d2_prior_path,
-            relobj_prior_dir=args.relobj_prior_dir,
-            relobj_obj_lambda=args.relobj_obj_lambda,
-            relobj_tag_count=args.relobj_tag_count,
-            relobj_tag_profile=args.relobj_tag_profile,
-            relobj_tag_mode=args.relobj_tag_mode,
-            relobj_tag_cluster_gate=args.relobj_tag_cluster_gate,
-            relobj_tail_keep_score=args.relobj_tail_keep_score,
-            relobj_tail_keep_mix=args.relobj_tail_keep_mix,
-            use_d3=args.use_rora,
-            d3_pivot_ratio=args.rora_core_ratio,
-            d3_cluster_anchor_count=args.rora_aar_anchor_count,
-            d3_cluster_radius=args.rora_aar_radius,
-            d3_cluster_weight=args.rora_aar_weight,
-            d3_cluster_inside_value=args.rora_aar_inside_value,
-            d3_cluster_outside_value=args.rora_aar_outside_value,
-            d3_use_graph_mask=args.rora_use_graph_mask,
+            rora_prior_path=args.rora_prior_path,
+            rora_object_prior_dir=args.rora_object_prior_dir,
+            rora_object_prior_weight=args.rora_object_prior_weight,
+            rora_detail_count=args.rora_detail_count,
+            rora_detail_profile=args.rora_detail_profile,
+            rora_detail_mode=args.rora_detail_mode,
+            rora_detail_aar_gate=args.rora_detail_aar_gate,
+            rora_context_mix_score=args.rora_context_mix_score,
+            rora_context_mix=args.rora_context_mix,
+            use_rora=args.use_rora,
+            rora_core_ratio=args.rora_core_ratio,
+            rora_aar_anchor_count=args.rora_aar_anchor_count,
+            rora_aar_radius=args.rora_aar_radius,
+            rora_aar_weight=args.rora_aar_weight,
+            rora_aar_inside_value=args.rora_aar_inside_value,
+            rora_aar_outside_value=args.rora_aar_outside_value,
+            rora_use_graph_mask=args.rora_use_graph_mask,
             table4_profile_enabled=bool(args.table4_profile_file),
             save_pt=args.save_pt,
             save_path=args.save_path,
         )
         print(
-            "[native-d2] enabled "
+            "[native-rora] enabled "
             f"graph={args.use_graph_attn} relative={args.use_relative_attn} "
             f"ratio={args.fast_v_attention_ratio:.6f} "
             f"agg_layer={args.fast_v_agg_layer} sys={args.fast_v_sys_length} "
             f"image_tokens={args.fast_v_image_token_length} keep_k={args.fast_v_keep_k} "
-            f"sim={args.similarity_threshold} pivot={args.pivot_ratio} "
-            f"spatial={args.spatial_weight} prior={args.d2_prior_path} d2_fast={args.use_d2_fast} "
-            f"relobj_prior={args.relobj_prior_dir} relobj_lambda={args.relobj_obj_lambda} "
-            f"relobj_tag={args.relobj_tag_count}:{args.relobj_tag_profile}:{args.relobj_tag_mode} "
-            f"tag_gate={args.relobj_tag_cluster_gate} "
-            f"tail_keep={args.relobj_tail_keep_score}:{args.relobj_tail_keep_mix} "
+            f"sim={args.similarity_threshold} core={args.core_ratio} "
+            f"spatial={args.spatial_weight} prior={args.rora_prior_path} fast_graph={args.use_fast_graph} "
+            f"rora_prior={args.rora_object_prior_dir} rora_lambda={args.rora_object_prior_weight} "
+            f"rora_detail={args.rora_detail_count}:{args.rora_detail_profile}:{args.rora_detail_mode} "
+            f"detail_aar_gate={args.rora_detail_aar_gate} "
+            f"context_mix={args.rora_context_mix_score}:{args.rora_context_mix} "
             f"rora={args.use_rora} core_ratio={args.rora_core_ratio} "
             f"aar=anchors{args.rora_aar_anchor_count}/r{args.rora_aar_radius}/"
             f"w{args.rora_aar_weight}/in{args.rora_aar_inside_value}/out{args.rora_aar_outside_value}/"
@@ -374,34 +373,33 @@ if __name__ == "__main__":
     parser.add_argument("--top_p", type=float, default=None)
     parser.add_argument("--num_beams", type=int, default=1)
     parser.add_argument("--max_new_tokens", type=int, default=128)
-    parser.add_argument("--use-holov-pruner", action="store_true")
-    parser.add_argument("--holov-keep-k", type=int, default=0)
-    parser.add_argument("--holov-num-patches", type=int, default=16)
-    parser.add_argument("--holov-mode", type=str, default="original")
+    parser.add_argument("--use-rora-visual-pruner", action="store_true")
+    parser.add_argument("--rora-visual-keep-k", type=int, default=0)
+    parser.add_argument("--rora-visual-num-patches", type=int, default=16)
+    parser.add_argument("--rora-visual-mode", type=str, default="original")
     parser.add_argument("--table4-profile-file", type=str, default="")
-    parser.add_argument("--use-d2-pruner", action="store_true")
+    parser.add_argument("--use-rora-pruner", action="store_true")
+    parser.add_argument("--use-rora", action="store_true")
     parser.add_argument("--use-graph-attn", action="store_true")
     parser.add_argument("--use-relative-attn", action="store_true")
-    parser.add_argument("--use-dart", action="store_true")
-    parser.add_argument("--use-d2-fast", action="store_true")
-    parser.add_argument("--d2-prior-path", type=str, default=None)
+    parser.add_argument("--use-fast-graph", action="store_true")
+    parser.add_argument("--rora-prior-path", type=str, default=None)
     parser.add_argument("--fast-v-sys-length", type=int, default=35)
     parser.add_argument("--fast-v-image-token-length", type=int, default=576)
     parser.add_argument("--fast-v-keep-k", type=int, default=0)
     parser.add_argument("--fast-v-attention-ratio", type=float, default=0.5)
     parser.add_argument("--fast-v-agg-layer", type=int, default=2)
     parser.add_argument("--similarity-threshold", type=float, default=0.8)
-    parser.add_argument("--pivot-ratio", type=float, default=0.7)
+    parser.add_argument("--core-ratio", type=float, default=0.7)
     parser.add_argument("--spatial-weight", type=float, default=0.5)
-    parser.add_argument("--relobj-prior-dir", type=str, default=None)
-    parser.add_argument("--relobj-obj-lambda", type=float, default=0.0)
-    parser.add_argument("--relobj-tag-count", type=int, default=0)
-    parser.add_argument("--relobj-tag-profile", type=str, default="v1")
-    parser.add_argument("--relobj-tag-mode", type=str, default="reserve")
-    parser.add_argument("--relobj-tag-cluster-gate", type=float, default=0.0)
-    parser.add_argument("--relobj-tail-keep-score", type=str, default="graph", choices=["graph", "d3", "mix"])
-    parser.add_argument("--relobj-tail-keep-mix", type=float, default=0.5)
-    parser.add_argument("--use-rora", action="store_true")
+    parser.add_argument("--rora-object-prior-dir", type=str, default=None)
+    parser.add_argument("--rora-object-prior-weight", type=float, default=0.0)
+    parser.add_argument("--rora-detail-count", type=int, default=0)
+    parser.add_argument("--rora-detail-profile", type=str, default="v1")
+    parser.add_argument("--rora-detail-mode", type=str, default="reserve")
+    parser.add_argument("--rora-detail-aar-gate", type=float, default=0.0)
+    parser.add_argument("--rora-context-mix-score", type=str, default="graph", choices=["graph", "rora", "mix"])
+    parser.add_argument("--rora-context-mix", type=float, default=0.5)
     parser.add_argument("--rora-core-ratio", type=float, default=0.7)
     parser.add_argument("--rora-aar-anchor-count", type=int, default=24)
     parser.add_argument("--rora-aar-radius", type=int, default=2)

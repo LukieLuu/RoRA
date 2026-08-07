@@ -21,7 +21,7 @@ def auto_upgrade(config):
             exit(1)
 
 
-def HoloV(
+def RoRAVisualAllocator(
     image_tokens,
     attention,
     num_patches,
@@ -29,9 +29,9 @@ def HoloV(
     esp=1e-6,
     **_,
 ):
-    """Reference HoloV-style crop allocation baseline used by the LLaVA path.
+    """Reference RoRA visual-token allocation baseline used by the LLaVA path.
 
-    RoRA itself is implemented by `d2pruner.patch`. This helper keeps the
+    RoRA itself is implemented by `rora.patch`. This helper keeps the
     lightweight LLaVA baseline path available without shipping exploratory
     variants that are outside the paper.
     """
@@ -58,4 +58,3 @@ def HoloV(
         selected_batches.append(image_tokens[batch_idx, selected, :])
 
     return torch.stack(selected_batches, dim=0).reshape(batch_size, keep, hidden_size)
-
