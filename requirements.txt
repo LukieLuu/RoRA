@@ -1,0 +1,16 @@
+torch>=2.0.0
+torchvision>=0.15.0
+transformers>=4.37.0
+tokenizers>=0.15.0
+accelerate>=0.25.0
+numpy>=1.24.0
+pandas>=1.5.0
+Pillow>=9.5.0
+shortuuid>=1.0.13
+tqdm>=4.65.0
+einops>=0.6.1
+sentencepiece>=0.1.99
+protobuf>=4.25.0
+openpyxl>=3.1.0
+requests>=2.31.0
+packaging>=23.0

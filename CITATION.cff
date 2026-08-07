@@ -1,0 +1,26 @@
+cff-version: 1.2.0
+title: "RoRA: Role-Oriented Regional Allocation for Visual Token Pruning in MLLMs"
+message: "If you use RoRA, please cite the paper."
+type: software
+authors:
+  - family-names: Lu
+    given-names: Qiyanhui
+  - family-names: Wu
+    given-names: Han
+  - family-names: Xu
+    given-names: Rongjian
+  - family-names: Luo
+    given-names: Tingzhang
+  - family-names: Fan
+    given-names: Cheng
+  - family-names: Chen
+    given-names: Xinghao
+  - family-names: Dong
+    given-names: Minjing
+  - family-names: Yang
+    given-names: Jufeng
+  - family-names: Guo
+    given-names: Jianyuan
+license: Apache-2.0
+repository-code: "https://github.com/LukieLuu/RoRA"
+date-released: "2026-08-07"
