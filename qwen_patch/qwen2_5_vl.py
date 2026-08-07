@@ -173,7 +173,7 @@ class Qwen2_5_VL(lmms):
             "d3_tag_graph_safe": d3_tag_graph_safe,
             "d3_obj_prior_path": d3_obj_prior_path,
             "d3_obj_lambda": d3_obj_lambda,
-            "d3_fig_export_dir": d3_fig_export_dir or os.environ.get("OAR_FIG_EXPORT_DIR"),
+            "d3_fig_export_dir": d3_fig_export_dir or os.environ.get("RORA_FIG_EXPORT_DIR"),
         }
         configure_DART(self._model, DART_config) # HACK
 
@@ -394,7 +394,7 @@ class Qwen2_5_VL(lmms):
                 self.config.text_config.DART_config['image_token_length'] = image_token_length
                 self.config.text_config.DART_config.pop("_fig_image", None)
                 self.config.text_config.DART_config.pop("_fig_metadata", None)
-                fig_export_dir = self.config.text_config.DART_config.get("d3_fig_export_dir") or os.environ.get("OAR_FIG_EXPORT_DIR")
+                fig_export_dir = self.config.text_config.DART_config.get("d3_fig_export_dir") or os.environ.get("RORA_FIG_EXPORT_DIR")
                 if fig_export_dir:
                     fig_image = None
                     if len(visuals) > 0:

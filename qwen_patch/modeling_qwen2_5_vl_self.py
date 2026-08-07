@@ -1634,7 +1634,7 @@ class DART(Qwen2_5_VLTextModel):
                 k_states = layer_outputs[-2]
 
                 # keep index
-                if DART_config.get("pruner_method", "dart") in ("d2", "d3", "fastv"):
+                if DART_config.get("pruner_method", "dart") in ("d2", "d3", "rora", "fastv"):
                     DART_config["_last_key_states"] = k_states
                     retained_image_tokens_index = self.get_retained_image_token(self.config, last_layer_state, query_states).to(device)
                     DART_config.pop("_last_key_states", None)
@@ -1956,7 +1956,7 @@ class DART(Qwen2_5_VLTextModel):
         d3_config = getattr(config, "DART_config", None)
         if not d3_config:
             return None
-        export_dir = d3_config.get("d3_fig_export_dir") or os.environ.get("OAR_FIG_EXPORT_DIR")
+        export_dir = d3_config.get("d3_fig_export_dir") or os.environ.get("RORA_FIG_EXPORT_DIR")
         if not export_dir:
             return None
         return os.path.expanduser(str(export_dir))
@@ -1981,7 +1981,7 @@ class DART(Qwen2_5_VLTextModel):
         raw_score: torch.Tensor,
         d2_debiased_score: torch.Tensor,
         obj_prior: torch.Tensor,
-        oar_base_score: torch.Tensor,
+        rora_base_score: torch.Tensor,
         aar_mask: torch.Tensor,
         pivot_indices: torch.Tensor,
         tail_indices: torch.Tensor,
@@ -2009,7 +2009,7 @@ class DART(Qwen2_5_VLTextModel):
                 "raw_score.pt": raw_score,
                 "d2_debiased_score.pt": d2_debiased_score,
                 "obj_prior.pt": obj_prior,
-                "oar_base_score.pt": oar_base_score,
+                "rora_base_score.pt": rora_base_score,
                 "aar_mask.pt": aar_mask,
                 "pivot_indices.pt": pivot_indices,
                 "tail_indices.pt": tail_indices,
@@ -2318,7 +2318,7 @@ class DART(Qwen2_5_VLTextModel):
                 raw_score=raw_score.float().flatten(),
                 d2_debiased_score=d2_debiased_score.float().flatten(),
                 obj_prior=obj_prior_export.float().flatten(),
-                oar_base_score=base_score.float().flatten(),
+                rora_base_score=base_score.float().flatten(),
                 aar_mask=aar_mask.bool().flatten(),
                 pivot_indices=protected_tensor.long().flatten(),
                 tail_indices=tail_indices.long().flatten(),
@@ -2343,11 +2343,11 @@ class DART(Qwen2_5_VLTextModel):
                 raise RuntimeError("D2 Qwen pruner requires key states")
             return self._get_retained_image_token_d2(config, last_layer_state, query_states, key_states)
 
-        if DART_config.get("pruner_method", "dart") == "d3":
+        if DART_config.get("pruner_method", "dart") in ("d3", "rora"):
             query_states = any_states
             key_states = DART_config.get("_last_key_states")
             if key_states is None:
-                raise RuntimeError("D3 Qwen pruner requires key states")
+                raise RuntimeError("RoRA Qwen pruner requires key states")
             return self._get_retained_image_token_d3(config, last_layer_state, query_states, key_states)
 
         if DART_config.get("pruner_method", "dart") == "fastv":

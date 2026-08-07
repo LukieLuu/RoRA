@@ -35,9 +35,8 @@ experiments. This repository does not include model weights or datasets.
 ## Repository Structure
 
 ```text
-d2pruner/                       # D2/RoRA pruning patch and graph utilities
+d2pruner/                       # RoRA pruning patch and graph utilities
 llava/                          # LLaVA-compatible inference modules
-holov_lmms_eval/                # lmms-eval adapters used by the project
 qwen_patch/                     # Qwen2.5-VL RoRA patch
 tools/d2pruner/                 # prior construction tools
 scripts/eval_pope_yesno_f1.py   # POPE yes/no accuracy and F1 evaluation
@@ -70,17 +69,17 @@ python native_model_vqa_loader_d2.py \
   --answers-file outputs/rora_answers.jsonl \
   --use-d2-pruner \
   --use-graph-attn \
-  --use-d3 \
+  --use-rora \
   --fast-v-sys-length 35 \
   --fast-v-image-token-length 576 \
   --fast-v-keep-k 192 \
   --fast-v-agg-layer 2 \
   --d2-prior-path outputs/d2_prior/avg_attn/layer_1.pt \
-  --d3-pivot-ratio 0.7 \
-  --d3-cluster-anchor-count 20 \
-  --d3-cluster-radius 2 \
-  --d3-cluster-weight 0.05 \
-  --d3-use-graph-mask
+  --rora-core-ratio 0.7 \
+  --rora-aar-anchor-count 20 \
+  --rora-aar-radius 2 \
+  --rora-aar-weight 0.05 \
+  --rora-use-graph-mask
 ```
 
 For LLaVA-NeXT, use the same patching path with the appropriate visual-token
@@ -100,7 +99,7 @@ python scripts/eval_pope_yesno_f1.py \
 
 The Qwen2.5-VL implementation used in our experiments is provided in
 `qwen_patch/`. It is intended to be applied to the corresponding Qwen2.5-VL
-evaluation environment. In this path, RoRA is selected with `pruner_method=d3`.
+evaluation environment. In this path, RoRA is selected with `pruner_method=rora`.
 
 ## Citation
 

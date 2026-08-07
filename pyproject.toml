@@ -10,7 +10,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
-include = ["d2pruner*", "llava*", "holov_lmms_eval*", "qwen_patch*"]
+include = ["d2pruner*", "llava*", "qwen_patch*"]
 
 [project.entry-points."lmms_eval.models"]
 holov_lmms_eval = "holov_lmms_eval.manifests:get_manifests"

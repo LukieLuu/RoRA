@@ -176,7 +176,7 @@ def install_table4_profile_hooks(args):
     if not args.table4_profile_file:
         return None
 
-    profile = {"holov_ms": [], "d3_select_ms": [], "d2_select_ms": [], "hook_errors": []}
+    profile = {"holov_ms": [], "rora_select_ms": [], "d2_select_ms": [], "hook_errors": []}
 
     try:
         import llava.model.llava_arch as llava_arch
@@ -195,16 +195,16 @@ def install_table4_profile_hooks(args):
     try:
         import d2pruner.patch as d2_patch
 
-        original_d3_select = d2_patch._relobj_d3_select_indices
+        original_rora_select = d2_patch._relobj_d3_select_indices
 
-        def timed_d3_select(*hook_args, **hook_kwargs):
-            result, elapsed_ms = _timed_call_ms(lambda: original_d3_select(*hook_args, **hook_kwargs))
-            profile["d3_select_ms"].append(elapsed_ms)
+        def timed_rora_select(*hook_args, **hook_kwargs):
+            result, elapsed_ms = _timed_call_ms(lambda: original_rora_select(*hook_args, **hook_kwargs))
+            profile["rora_select_ms"].append(elapsed_ms)
             return result
 
-        d2_patch._relobj_d3_select_indices = timed_d3_select
+        d2_patch._relobj_d3_select_indices = timed_rora_select
     except Exception as exc:
-        profile["hook_errors"].append(f"d3:{type(exc).__name__}:{exc}")
+        profile["hook_errors"].append(f"rora:{type(exc).__name__}:{exc}")
 
     try:
         import d2pruner.graph as d2_graph
@@ -257,7 +257,7 @@ def eval_model(args):
     disable_torch_init()
     model_path = os.path.expanduser(args.model_path)
     model_name = get_model_name_from_path(model_path)
-    # D3 prunes with absolute kept positions; SDPA can trip CUDA index asserts
+    # RoRA prunes with absolute kept positions; SDPA can trip CUDA index asserts
     # on that pruned-position path, so keep the supported eager backend.
     tokenizer, model, image_processor, context_len = load_pretrained_model(
         model_path,
@@ -291,14 +291,14 @@ def eval_model(args):
             relobj_tag_cluster_gate=args.relobj_tag_cluster_gate,
             relobj_tail_keep_score=args.relobj_tail_keep_score,
             relobj_tail_keep_mix=args.relobj_tail_keep_mix,
-            use_d3=args.use_d3,
-            d3_pivot_ratio=args.d3_pivot_ratio,
-            d3_cluster_anchor_count=args.d3_cluster_anchor_count,
-            d3_cluster_radius=args.d3_cluster_radius,
-            d3_cluster_weight=args.d3_cluster_weight,
-            d3_cluster_inside_value=args.d3_cluster_inside_value,
-            d3_cluster_outside_value=args.d3_cluster_outside_value,
-            d3_use_graph_mask=args.d3_use_graph_mask,
+            use_d3=args.use_rora,
+            d3_pivot_ratio=args.rora_core_ratio,
+            d3_cluster_anchor_count=args.rora_aar_anchor_count,
+            d3_cluster_radius=args.rora_aar_radius,
+            d3_cluster_weight=args.rora_aar_weight,
+            d3_cluster_inside_value=args.rora_aar_inside_value,
+            d3_cluster_outside_value=args.rora_aar_outside_value,
+            d3_use_graph_mask=args.rora_use_graph_mask,
             table4_profile_enabled=bool(args.table4_profile_file),
             save_pt=args.save_pt,
             save_path=args.save_path,
@@ -315,10 +315,10 @@ def eval_model(args):
             f"relobj_tag={args.relobj_tag_count}:{args.relobj_tag_profile}:{args.relobj_tag_mode} "
             f"tag_gate={args.relobj_tag_cluster_gate} "
             f"tail_keep={args.relobj_tail_keep_score}:{args.relobj_tail_keep_mix} "
-            f"d3={args.use_d3} d3_pivot={args.d3_pivot_ratio} "
-            f"d3_cluster=anchors{args.d3_cluster_anchor_count}/r{args.d3_cluster_radius}/"
-            f"w{args.d3_cluster_weight}/in{args.d3_cluster_inside_value}/out{args.d3_cluster_outside_value}/"
-            f"graphmask{args.d3_use_graph_mask}"
+            f"rora={args.use_rora} core_ratio={args.rora_core_ratio} "
+            f"aar=anchors{args.rora_aar_anchor_count}/r{args.rora_aar_radius}/"
+            f"w{args.rora_aar_weight}/in{args.rora_aar_inside_value}/out{args.rora_aar_outside_value}/"
+            f"graphmask{args.rora_use_graph_mask}"
         )
 
     questions = [json.loads(q) for q in open(os.path.expanduser(args.question_file), "r")]
@@ -401,14 +401,14 @@ if __name__ == "__main__":
     parser.add_argument("--relobj-tag-cluster-gate", type=float, default=0.0)
     parser.add_argument("--relobj-tail-keep-score", type=str, default="graph", choices=["graph", "d3", "mix"])
     parser.add_argument("--relobj-tail-keep-mix", type=float, default=0.5)
-    parser.add_argument("--use-d3", action="store_true")
-    parser.add_argument("--d3-pivot-ratio", type=float, default=0.7)
-    parser.add_argument("--d3-cluster-anchor-count", type=int, default=24)
-    parser.add_argument("--d3-cluster-radius", type=int, default=2)
-    parser.add_argument("--d3-cluster-weight", type=float, default=0.05)
-    parser.add_argument("--d3-cluster-inside-value", type=float, default=0.25)
-    parser.add_argument("--d3-cluster-outside-value", type=float, default=1.0)
-    parser.add_argument("--d3-use-graph-mask", action="store_true")
+    parser.add_argument("--use-rora", action="store_true")
+    parser.add_argument("--rora-core-ratio", type=float, default=0.7)
+    parser.add_argument("--rora-aar-anchor-count", type=int, default=24)
+    parser.add_argument("--rora-aar-radius", type=int, default=2)
+    parser.add_argument("--rora-aar-weight", type=float, default=0.05)
+    parser.add_argument("--rora-aar-inside-value", type=float, default=0.25)
+    parser.add_argument("--rora-aar-outside-value", type=float, default=1.0)
+    parser.add_argument("--rora-use-graph-mask", action="store_true")
     parser.add_argument("--save-pt", action="store_true")
     parser.add_argument("--save-path", type=str, default="")
     args = parser.parse_args()
